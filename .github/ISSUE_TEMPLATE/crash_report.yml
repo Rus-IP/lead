@@ -1,0 +1,103 @@
+name: Crash or freeze
+description: The app, Notification Extension, or Share Extension crashes or freezes
+title: "[Crash]: "
+labels: ["bug", "crash"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this form if the app or an extension crashes or hangs. Attaching an iOS crash log (`.ips`) is the fastest way to pinpoint the cause.
+
+  - type: dropdown
+    id: when
+    attributes:
+      label: When does it crash or freeze?
+      options:
+        - On app launch
+        - Opening or scrolling a chat
+        - Opening or using the Lead menu
+        - Using the Share Extension
+        - Receiving notifications / in the background
+        - Other
+    validations:
+      required: true
+
+  - type: dropdown
+    id: client
+    attributes:
+      label: Client app
+      options:
+        - Telegram
+        - Swiftgram
+        - Turrit
+        - Nagram
+        - Other
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: App version, Lead version & iOS version
+      description: Client version, Lead version, and your iOS version.
+      placeholder: "e.g. Swiftgram 13.5, Lead 2.0.3 (122), iOS 18.3"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: install_method
+    attributes:
+      label: Installation method
+      options:
+        - Sideload (ready-made IPA with Lead built in)
+        - Sideload (self-injected IPA)
+        - Jailbreak (rootless)
+        - Jailbreak (rootful)
+        - Jailbreak (RootHide)
+        - Built from source
+    validations:
+      required: true
+
+  - type: input
+    id: signer_and_tweaks
+    attributes:
+      label: Signer & other tweaks
+      description: Which signer you used (Feather, GBox, SideStore, ESign, TrollStore, etc.) and whether any other dylibs or Telegram tweaks are installed.
+      placeholder: "e.g. Feather, no other tweaks"
+    validations:
+      required: false
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: What were you doing right before the crash or freeze? Does it happen every time?
+      placeholder: |
+        1. ...
+        2. ...
+        3. App crashes immediately
+    validations:
+      required: true
+
+  - type: textarea
+    id: crash_log
+    attributes:
+      label: Crash log (.ips) or Compatibility Check report
+      description: >-
+        On iPhone: **Settings → Privacy & Security → Analytics & Improvements → Analytics Data** →
+        find the latest file starting with `Telegram`, `Swiftgram`, `ShareExtension`, or
+        `NotificationServiceExtension` (`.ips`) and drag & drop or paste it here.
+        If the app still opens, pasting **Lead → Compatibility Check** (copy icon at the top right) also helps.
+      placeholder: Attach the .ips file or paste the crash log here.
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Before submitting
+      options:
+        - label: If sideloading a ready-made Lead IPA, I did NOT add `Lead.dylib` a second time in my signer.
+          required: false
+        - label: I searched existing issues to make sure this crash hasn't been reported yet.
+          required: true
