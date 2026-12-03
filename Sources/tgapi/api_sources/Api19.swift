@@ -1008,6 +1008,8 @@ extension Api {
         }
         class Cons_starGiftUnique: TypeConstructorDescription {
             var flags: Int32
+            var offerMinAmount: Int64?
+            var feeBps: Int32?
             var id: Int64
             var giftId: Int64
             var title: String
@@ -1030,8 +1032,10 @@ extension Api {
             var hostId: Api.Peer?
             var offerMinStars: Int32?
             var craftChancePermille: Int32?
-            init(flags: Int32, id: Int64, giftId: Int64, title: String, slug: String, num: Int32, ownerId: Api.Peer?, ownerName: String?, ownerAddress: String?, attributes: [Api.StarGiftAttribute], availabilityIssued: Int32, availabilityTotal: Int32, giftAddress: String?, resellAmount: [Api.StarsAmount]?, releasedBy: Api.Peer?, valueAmount: Int64?, valueCurrency: String?, valueUsdAmount: Int64?, themePeer: Api.Peer?, peerColor: Api.PeerColor?, hostId: Api.Peer?, offerMinStars: Int32?, craftChancePermille: Int32?) {
+            init(flags: Int32, offerMinAmount: Int64?, feeBps: Int32?, id: Int64, giftId: Int64, title: String, slug: String, num: Int32, ownerId: Api.Peer?, ownerName: String?, ownerAddress: String?, attributes: [Api.StarGiftAttribute], availabilityIssued: Int32, availabilityTotal: Int32, giftAddress: String?, resellAmount: [Api.StarsAmount]?, releasedBy: Api.Peer?, valueAmount: Int64?, valueCurrency: String?, valueUsdAmount: Int64?, themePeer: Api.Peer?, peerColor: Api.PeerColor?, hostId: Api.Peer?, offerMinStars: Int32?, craftChancePermille: Int32?) {
                 self.flags = flags
+                self.offerMinAmount = offerMinAmount
+                self.feeBps = feeBps
                 self.id = id
                 self.giftId = giftId
                 self.title = title
@@ -1124,9 +1128,15 @@ extension Api {
                 break
             case .starGiftUnique(let _data):
                 if boxed {
-                    buffer.appendInt32(-2047825459)
+                    buffer.appendInt32(-2027863662)
                 }
                 serializeInt32(_data.flags, buffer: buffer, boxed: false)
+                if Int(_data.flags) & Int(1 << 18) != 0 {
+                    serializeInt64(_data.offerMinAmount!, buffer: buffer, boxed: false)
+                }
+                if Int(_data.flags) & Int(1 << 20) != 0 {
+                    serializeInt32(_data.feeBps!, buffer: buffer, boxed: false)
+                }
                 serializeInt64(_data.id, buffer: buffer, boxed: false)
                 serializeInt64(_data.giftId, buffer: buffer, boxed: false)
                 serializeString(_data.title, buffer: buffer, boxed: false)
@@ -1307,116 +1317,126 @@ extension Api {
             var _1: Int32?
             _1 = reader.readInt32()
             var _2: Int64?
-            _2 = reader.readInt64()
-            var _3: Int64?
-            _3 = reader.readInt64()
-            var _4: String?
-            _4 = parseString(reader)
-            var _5: String?
-            _5 = parseString(reader)
-            var _6: Int32?
-            _6 = reader.readInt32()
-            var _7: Api.Peer?
+            if Int(_1 ?? 0) & Int(1 << 18) != 0 {
+                _2 = reader.readInt64()
+            }
+            var _3: Int32?
+            if Int(_1 ?? 0) & Int(1 << 20) != 0 {
+                _3 = reader.readInt32()
+            }
+            var _4: Int64?
+            _4 = reader.readInt64()
+            var _5: Int64?
+            _5 = reader.readInt64()
+            var _6: String?
+            _6 = parseString(reader)
+            var _7: String?
+            _7 = parseString(reader)
+            var _8: Int32?
+            _8 = reader.readInt32()
+            var _9: Api.Peer?
             if Int(_1 ?? 0) & Int(1 << 0) != 0 {
                 if let signature = reader.readInt32() {
-                    _7 = Api.parse(reader, signature: signature) as? Api.Peer
+                    _9 = Api.parse(reader, signature: signature) as? Api.Peer
                 }
             }
-            var _8: String?
+            var _10: String?
             if Int(_1 ?? 0) & Int(1 << 1) != 0 {
-                _8 = parseString(reader)
+                _10 = parseString(reader)
             }
-            var _9: String?
+            var _11: String?
             if Int(_1 ?? 0) & Int(1 << 2) != 0 {
-                _9 = parseString(reader)
+                _11 = parseString(reader)
             }
-            var _10: [Api.StarGiftAttribute]?
+            var _12: [Api.StarGiftAttribute]?
             if let _ = reader.readInt32() {
-                _10 = Api.parseVector(reader, elementSignature: 0, elementType: Api.StarGiftAttribute.self)
+                _12 = Api.parseVector(reader, elementSignature: 0, elementType: Api.StarGiftAttribute.self)
             }
-            var _11: Int32?
-            _11 = reader.readInt32()
-            var _12: Int32?
-            _12 = reader.readInt32()
-            var _13: String?
+            var _13: Int32?
+            _13 = reader.readInt32()
+            var _14: Int32?
+            _14 = reader.readInt32()
+            var _15: String?
             if Int(_1 ?? 0) & Int(1 << 3) != 0 {
-                _13 = parseString(reader)
+                _15 = parseString(reader)
             }
-            var _14: [Api.StarsAmount]?
+            var _16: [Api.StarsAmount]?
             if Int(_1 ?? 0) & Int(1 << 4) != 0 {
                 if let _ = reader.readInt32() {
-                    _14 = Api.parseVector(reader, elementSignature: 0, elementType: Api.StarsAmount.self)
+                    _16 = Api.parseVector(reader, elementSignature: 0, elementType: Api.StarsAmount.self)
                 }
             }
-            var _15: Api.Peer?
+            var _17: Api.Peer?
             if Int(_1 ?? 0) & Int(1 << 5) != 0 {
                 if let signature = reader.readInt32() {
-                    _15 = Api.parse(reader, signature: signature) as? Api.Peer
+                    _17 = Api.parse(reader, signature: signature) as? Api.Peer
                 }
-            }
-            var _16: Int64?
-            if Int(_1 ?? 0) & Int(1 << 8) != 0 {
-                _16 = reader.readInt64()
-            }
-            var _17: String?
-            if Int(_1 ?? 0) & Int(1 << 8) != 0 {
-                _17 = parseString(reader)
             }
             var _18: Int64?
             if Int(_1 ?? 0) & Int(1 << 8) != 0 {
                 _18 = reader.readInt64()
             }
-            var _19: Api.Peer?
-            if Int(_1 ?? 0) & Int(1 << 10) != 0 {
-                if let signature = reader.readInt32() {
-                    _19 = Api.parse(reader, signature: signature) as? Api.Peer
-                }
+            var _19: String?
+            if Int(_1 ?? 0) & Int(1 << 8) != 0 {
+                _19 = parseString(reader)
             }
-            var _20: Api.PeerColor?
-            if Int(_1 ?? 0) & Int(1 << 11) != 0 {
-                if let signature = reader.readInt32() {
-                    _20 = Api.parse(reader, signature: signature) as? Api.PeerColor
-                }
+            var _20: Int64?
+            if Int(_1 ?? 0) & Int(1 << 8) != 0 {
+                _20 = reader.readInt64()
             }
             var _21: Api.Peer?
-            if Int(_1 ?? 0) & Int(1 << 12) != 0 {
+            if Int(_1 ?? 0) & Int(1 << 10) != 0 {
                 if let signature = reader.readInt32() {
                     _21 = Api.parse(reader, signature: signature) as? Api.Peer
                 }
             }
-            var _22: Int32?
-            if Int(_1 ?? 0) & Int(1 << 13) != 0 {
-                _22 = reader.readInt32()
+            var _22: Api.PeerColor?
+            if Int(_1 ?? 0) & Int(1 << 11) != 0 {
+                if let signature = reader.readInt32() {
+                    _22 = Api.parse(reader, signature: signature) as? Api.PeerColor
+                }
             }
-            var _23: Int32?
+            var _23: Api.Peer?
+            if Int(_1 ?? 0) & Int(1 << 12) != 0 {
+                if let signature = reader.readInt32() {
+                    _23 = Api.parse(reader, signature: signature) as? Api.Peer
+                }
+            }
+            var _24: Int32?
+            if Int(_1 ?? 0) & Int(1 << 13) != 0 {
+                _24 = reader.readInt32()
+            }
+            var _25: Int32?
             if Int(_1 ?? 0) & Int(1 << 16) != 0 {
-                _23 = reader.readInt32()
+                _25 = reader.readInt32()
             }
             let _c1 = _1 != nil
-            let _c2 = _2 != nil
-            let _c3 = _3 != nil
+            let _c2 = (Int(_1 ?? 0) & Int(1 << 18) == 0) || _2 != nil
+            let _c3 = (Int(_1 ?? 0) & Int(1 << 20) == 0) || _3 != nil
             let _c4 = _4 != nil
             let _c5 = _5 != nil
             let _c6 = _6 != nil
-            let _c7 = (Int(_1 ?? 0) & Int(1 << 0) == 0) || _7 != nil
-            let _c8 = (Int(_1 ?? 0) & Int(1 << 1) == 0) || _8 != nil
-            let _c9 = (Int(_1 ?? 0) & Int(1 << 2) == 0) || _9 != nil
-            let _c10 = _10 != nil
-            let _c11 = _11 != nil
+            let _c7 = _7 != nil
+            let _c8 = _8 != nil
+            let _c9 = (Int(_1 ?? 0) & Int(1 << 0) == 0) || _9 != nil
+            let _c10 = (Int(_1 ?? 0) & Int(1 << 1) == 0) || _10 != nil
+            let _c11 = (Int(_1 ?? 0) & Int(1 << 2) == 0) || _11 != nil
             let _c12 = _12 != nil
-            let _c13 = (Int(_1 ?? 0) & Int(1 << 3) == 0) || _13 != nil
-            let _c14 = (Int(_1 ?? 0) & Int(1 << 4) == 0) || _14 != nil
-            let _c15 = (Int(_1 ?? 0) & Int(1 << 5) == 0) || _15 != nil
-            let _c16 = (Int(_1 ?? 0) & Int(1 << 8) == 0) || _16 != nil
-            let _c17 = (Int(_1 ?? 0) & Int(1 << 8) == 0) || _17 != nil
+            let _c13 = _13 != nil
+            let _c14 = _14 != nil
+            let _c15 = (Int(_1 ?? 0) & Int(1 << 3) == 0) || _15 != nil
+            let _c16 = (Int(_1 ?? 0) & Int(1 << 4) == 0) || _16 != nil
+            let _c17 = (Int(_1 ?? 0) & Int(1 << 5) == 0) || _17 != nil
             let _c18 = (Int(_1 ?? 0) & Int(1 << 8) == 0) || _18 != nil
-            let _c19 = (Int(_1 ?? 0) & Int(1 << 10) == 0) || _19 != nil
-            let _c20 = (Int(_1 ?? 0) & Int(1 << 11) == 0) || _20 != nil
-            let _c21 = (Int(_1 ?? 0) & Int(1 << 12) == 0) || _21 != nil
-            let _c22 = (Int(_1 ?? 0) & Int(1 << 13) == 0) || _22 != nil
-            let _c23 = (Int(_1 ?? 0) & Int(1 << 16) == 0) || _23 != nil
-            if _c1 && _c2 && _c3 && _c4 && _c5 && _c6 && _c7 && _c8 && _c9 && _c10 && _c11 && _c12 && _c13 && _c14 && _c15 && _c16 && _c17 && _c18 && _c19 && _c20 && _c21 && _c22 && _c23 {
-                return Api.StarGift.starGiftUnique(Cons_starGiftUnique(flags: _1!, id: _2!, giftId: _3!, title: _4!, slug: _5!, num: _6!, ownerId: _7, ownerName: _8, ownerAddress: _9, attributes: _10!, availabilityIssued: _11!, availabilityTotal: _12!, giftAddress: _13, resellAmount: _14, releasedBy: _15, valueAmount: _16, valueCurrency: _17, valueUsdAmount: _18, themePeer: _19, peerColor: _20, hostId: _21, offerMinStars: _22, craftChancePermille: _23))
+            let _c19 = (Int(_1 ?? 0) & Int(1 << 8) == 0) || _19 != nil
+            let _c20 = (Int(_1 ?? 0) & Int(1 << 8) == 0) || _20 != nil
+            let _c21 = (Int(_1 ?? 0) & Int(1 << 10) == 0) || _21 != nil
+            let _c22 = (Int(_1 ?? 0) & Int(1 << 11) == 0) || _22 != nil
+            let _c23 = (Int(_1 ?? 0) & Int(1 << 12) == 0) || _23 != nil
+            let _c24 = (Int(_1 ?? 0) & Int(1 << 13) == 0) || _24 != nil
+            let _c25 = (Int(_1 ?? 0) & Int(1 << 16) == 0) || _25 != nil
+            if _c1 && _c2 && _c3 && _c4 && _c5 && _c6 && _c7 && _c8 && _c9 && _c10 && _c11 && _c12 && _c13 && _c14 && _c15 && _c16 && _c17 && _c18 && _c19 && _c20 && _c21 && _c22 && _c23 && _c24 && _c25 {
+                return Api.StarGift.starGiftUnique(Cons_starGiftUnique(flags: _1!, offerMinAmount: _2, feeBps: _3, id: _4!, giftId: _5!, title: _6!, slug: _7!, num: _8!, ownerId: _9, ownerName: _10, ownerAddress: _11, attributes: _12!, availabilityIssued: _13!, availabilityTotal: _14!, giftAddress: _15, resellAmount: _16, releasedBy: _17, valueAmount: _18, valueCurrency: _19, valueUsdAmount: _20, themePeer: _21, peerColor: _22, hostId: _23, offerMinStars: _24, craftChancePermille: _25))
             }
             else {
                 return nil

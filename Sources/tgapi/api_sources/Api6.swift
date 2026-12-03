@@ -434,6 +434,54 @@ extension Api {
     }
 }
 extension Api {
+    enum FeedPosition: TypeConstructorDescription {
+        class Cons_feedPosition: TypeConstructorDescription {
+            var date: Int32
+            var peer: Api.Peer
+            var id: Int32
+            init(date: Int32, peer: Api.Peer, id: Int32) {
+                self.date = date
+                self.peer = peer
+                self.id = id
+            }
+        }
+        case feedPosition(Cons_feedPosition)
+
+        func serialize(_ buffer: Buffer, _ boxed: Swift.Bool) {
+            switch self {
+            case .feedPosition(let _data):
+                if boxed {
+                    buffer.appendInt32(1348066419)
+                }
+                serializeInt32(_data.date, buffer: buffer, boxed: false)
+                _data.peer.serialize(buffer, true)
+                serializeInt32(_data.id, buffer: buffer, boxed: false)
+                break
+            }
+        }
+
+        static func parse_feedPosition(_ reader: BufferReader) -> FeedPosition? {
+            var _1: Int32?
+            _1 = reader.readInt32()
+            var _2: Api.Peer?
+            if let signature = reader.readInt32() {
+                _2 = Api.parse(reader, signature: signature) as? Api.Peer
+            }
+            var _3: Int32?
+            _3 = reader.readInt32()
+            let _c1 = _1 != nil
+            let _c2 = _2 != nil
+            let _c3 = _3 != nil
+            if _c1 && _c2 && _c3 {
+                return Api.FeedPosition.feedPosition(Cons_feedPosition(date: _1!, peer: _2!, id: _3!))
+            }
+            else {
+                return nil
+            }
+        }
+    }
+}
+extension Api {
     enum Folder: TypeConstructorDescription {
         class Cons_folder: TypeConstructorDescription {
             var flags: Int32

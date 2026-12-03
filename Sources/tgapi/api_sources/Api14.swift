@@ -334,9 +334,11 @@ extension Api {
             }
         }
         class Cons_pageBlockBlockquoteBlocks: TypeConstructorDescription {
+            var flags: Int32
             var blocks: [Api.PageBlock]
             var caption: Api.RichText
-            init(blocks: [Api.PageBlock], caption: Api.RichText) {
+            init(flags: Int32, blocks: [Api.PageBlock], caption: Api.RichText) {
+                self.flags = flags
                 self.blocks = blocks
                 self.caption = caption
             }
@@ -695,8 +697,9 @@ extension Api {
                 break
             case .pageBlockBlockquoteBlocks(let _data):
                 if boxed {
-                    buffer.appendInt32(242108356)
+                    buffer.appendInt32(638843030)
                 }
+                serializeInt32(_data.flags, buffer: buffer, boxed: false)
                 buffer.appendInt32(481674261)
                 buffer.appendInt32(Int32(_data.blocks.count))
                 for item in _data.blocks {
@@ -1097,18 +1100,21 @@ extension Api {
             }
         }
         static func parse_pageBlockBlockquoteBlocks(_ reader: BufferReader) -> PageBlock? {
-            var _1: [Api.PageBlock]?
+            var _1: Int32?
+            _1 = reader.readInt32()
+            var _2: [Api.PageBlock]?
             if let _ = reader.readInt32() {
-                _1 = Api.parseVector(reader, elementSignature: 0, elementType: Api.PageBlock.self)
+                _2 = Api.parseVector(reader, elementSignature: 0, elementType: Api.PageBlock.self)
             }
-            var _2: Api.RichText?
+            var _3: Api.RichText?
             if let signature = reader.readInt32() {
-                _2 = Api.parse(reader, signature: signature) as? Api.RichText
+                _3 = Api.parse(reader, signature: signature) as? Api.RichText
             }
             let _c1 = _1 != nil
             let _c2 = _2 != nil
-            if _c1 && _c2 {
-                return Api.PageBlock.pageBlockBlockquoteBlocks(Cons_pageBlockBlockquoteBlocks(blocks: _1!, caption: _2!))
+            let _c3 = _3 != nil
+            if _c1 && _c2 && _c3 {
+                return Api.PageBlock.pageBlockBlockquoteBlocks(Cons_pageBlockBlockquoteBlocks(flags: _1!, blocks: _2!, caption: _3!))
             }
             else {
                 return nil
@@ -1746,50 +1752,6 @@ extension Api {
             let _c4 = (Int(_1 ?? 0) & Int(1 << 0) == 0) || _4 != nil
             if _c1 && _c2 && _c3 && _c4 {
                 return Api.PageButton.pageButton(Cons_pageButton(flags: _1!, text: _2!, type: _3!, style: _4))
-            }
-            else {
-                return nil
-            }
-        }
-    }
-}
-extension Api {
-    indirect enum PageCaption: TypeConstructorDescription {
-        class Cons_pageCaption: TypeConstructorDescription {
-            var text: Api.RichText
-            var credit: Api.RichText
-            init(text: Api.RichText, credit: Api.RichText) {
-                self.text = text
-                self.credit = credit
-            }
-        }
-        case pageCaption(Cons_pageCaption)
-
-        func serialize(_ buffer: Buffer, _ boxed: Swift.Bool) {
-            switch self {
-            case .pageCaption(let _data):
-                if boxed {
-                    buffer.appendInt32(1869903447)
-                }
-                _data.text.serialize(buffer, true)
-                _data.credit.serialize(buffer, true)
-                break
-            }
-        }
-
-        static func parse_pageCaption(_ reader: BufferReader) -> PageCaption? {
-            var _1: Api.RichText?
-            if let signature = reader.readInt32() {
-                _1 = Api.parse(reader, signature: signature) as? Api.RichText
-            }
-            var _2: Api.RichText?
-            if let signature = reader.readInt32() {
-                _2 = Api.parse(reader, signature: signature) as? Api.RichText
-            }
-            let _c1 = _1 != nil
-            let _c2 = _2 != nil
-            if _c1 && _c2 {
-                return Api.PageCaption.pageCaption(Cons_pageCaption(text: _1!, credit: _2!))
             }
             else {
                 return nil
