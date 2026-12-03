@@ -172,6 +172,8 @@ class TLParser: NSObject {
             _selfDestructingMessageIds.formUnion(saved)
             _selfDestructChannelKeys.formUnion((UserDefaults.standard.array(forKey: selfDestructChannelUdKey) as? [String]) ?? [])
             _timedMediaIds.formUnion((UserDefaults.standard.array(forKey: timedMediaUdKey) as? [Int32]) ?? [])
+            _voiceMediaIds.formUnion((UserDefaults.standard.array(forKey: voiceMediaUdKey) as? [Int32]) ?? [])
+            _voiceChannelKeys.formUnion((UserDefaults.standard.array(forKey: voiceChannelUdKey) as? [String]) ?? [])
         }
     }
 
@@ -1386,6 +1388,13 @@ class TLParser: NSObject {
     private static var _timedMediaIds = Set<Int32>()
     private static let timedMediaUdKey = "LeadTimedMediaMsgIds"
 
+    // Incoming voice and round-video messages: "Keep voice unread" holds
+    // readMessageContents only for these so reactions and mentions are still marked seen.
+    private static var _voiceMediaIds = Set<Int32>()
+    private static let voiceMediaUdKey = "LeadVoiceMediaMsgIds"
+    private static var _voiceChannelKeys = Set<String>()
+    private static let voiceChannelUdKey = "LeadVoiceChannelMsgKeys"
+
     private static var selfDestructingMessageIds: Set<Int32> {
         selfDestructQueue.sync { _selfDestructingMessageIds }
     }
@@ -1443,6 +1452,70 @@ class TLParser: NSObject {
 
     @objc static func isTimedMediaMessage(_ msgId: NSNumber) -> Bool {
         return selfDestructQueue.sync { _timedMediaIds.contains(msgId.int32Value) }
+    }
+
+    @objc static func isVoiceMediaMessage(_ msgId: NSNumber) -> Bool {
+        return selfDestructQueue.sync { _voiceMediaIds.contains(msgId.int32Value) }
+    }
+
+    @objc(isVoiceMediaMessage:channelId:)
+    static func isVoiceMediaMessage(_ msgId: NSNumber, channelId: Int64) -> Bool {
+        return selfDestructQueue.sync { _voiceChannelKeys.contains(channelKey(channelId, msgId.int32Value)) }
+    }
+
+    private static func addVoiceMediaId(_ id: Int32, channelId: Int64? = nil) {
+        guard id != 0 else { return }
+        if isExtension {
+            bridgeHandoff(channelId.map { "v \(id) \($0)" } ?? "v \(id)")
+            selfDestructQueue.async(flags: .barrier) {
+                if let channelId = channelId {
+                    _voiceChannelKeys.insert(channelKey(channelId, id))
+                } else {
+                    _voiceMediaIds.insert(id)
+                }
+            }
+            return
+        }
+        if let channelId = channelId {
+            let key = channelKey(channelId, id)
+            selfDestructQueue.async(flags: .barrier) {
+                guard _voiceChannelKeys.insert(key).inserted else { return }
+                var saved = (UserDefaults.standard.array(forKey: voiceChannelUdKey) as? [String]) ?? []
+                saved.append(key)
+                if saved.count > 2000 { saved.removeFirst(saved.count - 2000) }
+                UserDefaults.standard.set(saved, forKey: voiceChannelUdKey)
+            }
+            return
+        }
+        selfDestructQueue.async(flags: .barrier) {
+            guard _voiceMediaIds.insert(id).inserted else { return }
+            var saved = (UserDefaults.standard.array(forKey: voiceMediaUdKey) as? [Int32]) ?? []
+            saved.append(id)
+            if saved.count > 2000 { saved.removeFirst(saved.count - 2000) }
+            UserDefaults.standard.set(saved, forKey: voiceMediaUdKey)
+        }
+    }
+
+    private static func mediaIsVoiceOrRound(_ media: Api.MessageMedia) -> Bool {
+        guard case let .messageMediaDocument(data) = media else { return false }
+        // round:flags.7, voice:flags.8
+        if data.flags & Int32((1 << 7) | (1 << 8)) != 0 {
+            return true
+        }
+        guard case let .document(doc)? = data.document else { return false }
+        for attribute in doc.attributes {
+            switch attribute {
+            case let .documentAttributeAudio(audio):
+                // voice:flags.10
+                if audio.flags & Int32(1 << 10) != 0 { return true }
+            case let .documentAttributeVideo(video):
+                // round_message:flags.0
+                if video.flags & Int32(1 << 0) != 0 { return true }
+            default:
+                break
+            }
+        }
+        return false
     }
 
     private static func addTimedMediaId(_ id: Int32) {
@@ -1723,6 +1796,11 @@ class TLParser: NSObject {
         var changed = false
 
         let channelId = channelId(of: data.peerId)
+        // Track incoming (non-out: flags.1 == 0) voice & round-video messages so
+        // "Keep voice unread" only blocks their readMessageContents, not reactions/mentions.
+        if let media = data.media, data.flags & Int32(1 << 1) == 0, mediaIsVoiceOrRound(media) {
+            addVoiceMediaId(data.id, channelId: channelId)
+        }
         let stripAutoDelete = shouldStripAutoDelete(ttlPeriod: data.ttlPeriod, flags: data.flags)
         if stripAutoDelete {
             addSelfDestructId(data.id, channelId: channelId)
@@ -1935,6 +2013,7 @@ class TLParser: NSObject {
     @objc static var wantsPatching: Bool {
         let defaults = UserDefaults.standard
         let isStories = defaults.bool(forKey: "LeadDownloadStories") || isHideStories
+        let isGhostVoice = defaults.bool(forKey: "LeadGhostModeEnabled") && defaults.bool(forKey: "LeadGhostKeepVoiceUnread")
         // Anti-Revoke needs the parse too: it feeds the deleted-messages log.
         return defaults.bool(forKey: "LeadAntiSelfDestruct") ||
             defaults.bool(forKey: "LeadAntiAutoDelete") ||
@@ -1942,7 +2021,7 @@ class TLParser: NSObject {
             defaults.bool(forKey: "LeadAntiEdit") ||
             defaults.bool(forKey: "LeadAntiRevoke") ||
             defaults.bool(forKey: "LeadHideProxyPromo") || defaults.bool(forKey: "disableAllAds") ||
-            visualStarsAmount() != nil || isStories || isSavingDeletedStories
+            isGhostVoice || visualStarsAmount() != nil || isStories || isSavingDeletedStories
     }
 
     @objc static func stripAntiSelfDestruct(_ data: NSData) -> NSData? {
@@ -3252,9 +3331,11 @@ extension TLParser {
 
     private static let bridgedKeys = ["LeadAntiRevoke", "LeadAntiSelfDestruct", "LeadAntiAutoDelete", "disableForwardRestriction",
                                       "LeadHideTTLLabel", "LeadShowIosRestricted",
-                                      "LeadAntiRevokePrivate", "LeadAntiRevokeGroups", "LeadAntiRevokeChannels"]
+                                      "LeadAntiRevokePrivate", "LeadAntiRevokeGroups", "LeadAntiRevokeChannels",
+                                      "LeadGhostModeEnabled", "LeadGhostKeepVoiceUnread"]
     // Bridged, but on their own they leave nothing for the extension to patch.
-    private static let inertBridgedKeys: Set<String> = ["LeadHideTTLLabel", "LeadAntiRevokePrivate", "LeadAntiRevokeGroups", "LeadAntiRevokeChannels"]
+    private static let inertBridgedKeys: Set<String> = ["LeadHideTTLLabel", "LeadAntiRevokePrivate", "LeadAntiRevokeGroups", "LeadAntiRevokeChannels",
+                                                        "LeadGhostModeEnabled", "LeadGhostKeepVoiceUnread"]
     private static let bridgedLists = ["LeadSelfDestructMsgIds", "LeadSelfDestructChannelKeys", "LeadAntiRevokeExcludedChannels"]
     private static let bridgeQueue = DispatchQueue(label: "com.lead.bridge")
 
@@ -3277,7 +3358,9 @@ extension TLParser {
         guard let path = bridgeFile("settings.plist"),
               let values = NSDictionary(contentsOfFile: path) as? [String: Any] else { return false }
         UserDefaults.standard.register(defaults: values)
-        return bridgedKeys.contains { !inertBridgedKeys.contains($0) && (values[$0] as? Bool) == true }
+        let ghostVoice = (values["LeadGhostModeEnabled"] as? Bool) == true &&
+                         (values["LeadGhostKeepVoiceUnread"] as? Bool) == true
+        return ghostVoice || bridgedKeys.contains { !inertBridgedKeys.contains($0) && (values[$0] as? Bool) == true }
     }
 
     fileprivate static func bridgeHandoff(_ line: String) {
@@ -3314,6 +3397,8 @@ extension TLParser {
                     addSelfDestructId(id, channelId: channelId)
                 } else if parts[0] == "m" {
                     addTimedMediaId(id)
+                } else if parts[0] == "v" {
+                    addVoiceMediaId(id, channelId: channelId)
                 }
             }
             guard !deleted.isEmpty else { return }

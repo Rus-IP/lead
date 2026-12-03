@@ -63,10 +63,11 @@ extern "C" NSString *LeadSideloadFixSummary(void);
 extern "C" NSString *LeadDiagStateLine(void) {
   NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
   NSDictionary *info = NSBundle.mainBundle.infoDictionary;
-  return [NSString stringWithFormat:@"STATE tg=%@(%@) ios=%@ requests=%lld uptime=%.0fs saveProtected=%d antiSelfDestruct=%d antiRevoke=%d antiEdit=%d",
+  return [NSString stringWithFormat:@"STATE tg=%@(%@) ios=%@ requests=%lld uptime=%.0fs saveProtected=%d antiSelfDestruct=%d antiRevoke=%d antiEdit=%d ghost=%d keepVoice=%d",
       info[@"CFBundleShortVersionString"], info[@"CFBundleVersion"], UIDevice.currentDevice.systemVersion,
       sLeadNetworkRequests, CFAbsoluteTimeGetCurrent() - sLeadLoadTime,
-      [d boolForKey:kDisableForwardRestriction], [d boolForKey:kAntiSelfDestruct], [d boolForKey:kAntiRevoke], [d boolForKey:kAntiEdit]];
+      [d boolForKey:kDisableForwardRestriction], [d boolForKey:kAntiSelfDestruct], [d boolForKey:kAntiRevoke], [d boolForKey:kAntiEdit],
+      [d boolForKey:kGhostModeEnabled], [d boolForKey:kGhostKeepVoiceUnread]];
 }
 
 // Second line of a shared log: the signature and the app group fix (SideloadFix.m).

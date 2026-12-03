@@ -182,11 +182,12 @@ static NSArray<NSString *> *readInputPeerKeys(NSData *data, int *offset) {
 	}
 }
 
-static NSArray<NSString *> *readInputChannelKeys(NSData *data, int *offset) {
+static NSArray<NSString *> *readInputChannelKeysAndId(NSData *data, int *offset, int64_t *outChannelId) {
 	#define InputChannel -212145112
 	#define InputChannelEmpty -292807034
 	#define InputChannelFromMessage 1536380829
 
+	if (outChannelId) *outChannelId = 0;
 	int32_t channelConstructorID = 0;
 	if (!readInt32At(data, offset, &channelConstructorID)) return @[];
 
@@ -195,16 +196,22 @@ static NSArray<NSString *> *readInputChannelKeys(NSData *data, int *offset) {
 		case InputChannel:
 			if (!readInt64At(data, offset, &channelId)) return @[];
 			*offset += 8;
+			if (outChannelId) *outChannelId = channelId;
 			return singlePeerKey(@"channel", channelId);
 		case InputChannelFromMessage:
 			readInputPeerKeys(data, offset);
 			*offset += 4;
 			if (!readInt64At(data, offset, &channelId)) return @[];
+			if (outChannelId) *outChannelId = channelId;
 			return singlePeerKey(@"channel", channelId);
 		case InputChannelEmpty:
 		default:
 			return @[];
 	}
+}
+
+static NSArray<NSString *> *readInputChannelKeys(NSData *data, int *offset) {
+	return readInputChannelKeysAndId(data, offset, NULL);
 }
 
 #pragma mark - Read on reply
@@ -482,28 +489,56 @@ void handleSendScreenshotNotification(MTRequest *request, NSData *payload) {
 // notifications). Telegram sends one id per call. The call carries only ids, so chat
 // exceptions can't apply.
 //
-// Anti-Self-Destruct holds it only for media Lead saw arrive with a timer; holding it
-// for every id left reactions and mentions unread everywhere else. "Keep voice unread"
-// can't tell a voice message from the rest by id, so it still holds every call.
-static BOOL readContentsTouchesTimedMedia(NSData *payload) {
-	int offset = 4;
+// Anti-Self-Destruct holds it only for media Lead saw arrive with a timer, and
+// "Keep voice unread" holds it only for incoming voice / round messages Lead saw
+// arrive; holding it for every id left reactions and mentions unread on the server.
+static BOOL readMessageIdVector(NSData *payload, int offset, NSMutableArray<NSNumber *> *outIds) {
 	int32_t vectorCtor = 0, count = 0;
 	if (!readInt32At(payload, &offset, &vectorCtor) || !readInt32At(payload, &offset, &count) ||
 	    vectorCtor != 481674261 || count < 0 || count > 1000) {
-		return YES; // unreadable: keep the old, safe behaviour
+		return NO;
 	}
 	for (int32_t i = 0; i < count; i++) {
 		int32_t messageId = 0;
-		if (!readInt32At(payload, &offset, &messageId)) return YES;
-		if ([TLParser isTimedMediaMessage:@(messageId)]) return YES;
+		if (!readInt32At(payload, &offset, &messageId)) return NO;
+		[outIds addObject:@(messageId)];
 	}
-	return NO;
+	return YES;
 }
 
 void handleReadMessageContents(MTRequest *request, NSData *payload) {
-	BOOL hold = shouldApplyGlobalGhost(kGhostKeepVoiceUnread, @[]) ||
-	            ([[NSUserDefaults standardUserDefaults] boolForKey:kAntiSelfDestruct] &&
-	             readContentsTouchesTimedMedia(payload));
+	BOOL keepVoice = shouldApplyGlobalGhost(kGhostKeepVoiceUnread, @[]);
+	BOOL antiSelfDestruct = [[NSUserDefaults standardUserDefaults] boolForKey:kAntiSelfDestruct];
+	if (!keepVoice && !antiSelfDestruct) return;
+
+	NSMutableArray<NSNumber *> *ids = [NSMutableArray array];
+	BOOL parsed = readMessageIdVector(payload, 4, ids);
+	BOOL hold = NO;
+	NSString *reason = @"pass";
+	if (!parsed) {
+		// Unreadable payload: keep the safe fallback for Anti-Self-Destruct only.
+		if (antiSelfDestruct) {
+			hold = YES;
+			reason = @"unreadable";
+		}
+	} else {
+		for (NSNumber *messageId in ids) {
+			if (antiSelfDestruct && [TLParser isTimedMediaMessage:messageId]) {
+				hold = YES;
+				reason = @"timed";
+				break;
+			}
+			if (keepVoice && [TLParser isVoiceMediaMessage:messageId]) {
+				hold = YES;
+				reason = @"voice";
+				break;
+			}
+		}
+	}
+	if ([TLParser diagEnabled]) {
+		[TLParser diagLog:[NSString stringWithFormat:@"READ-CONTENTS fn=36a73f77 count=%lu hold=%d reason=%@",
+		                                             (unsigned long)ids.count, hold ? 1 : 0, reason]];
+	}
 	if (hold) {
 		// Return a fake messages.affectedMessages with pts=0, pts_count=0
 		// so the client thinks the request succeeded but nothing actually happens
@@ -523,8 +558,26 @@ void handleReadMessageContents(MTRequest *request, NSData *payload) {
 // channels.readMessageContents channel:InputChannel id:Vector<int> -> Bool
 void handleChannelsReadMessageContents(MTRequest *request, NSData *payload) {
 	int offset = 4;
-	NSArray<NSString *> *peerKeys = readInputChannelKeys(payload, &offset);
-	if (shouldApplyGlobalGhost(kGhostKeepVoiceUnread, peerKeys)) {
+	int64_t channelId = 0;
+	NSArray<NSString *> *peerKeys = readInputChannelKeysAndId(payload, &offset, &channelId);
+	if (!shouldApplyGlobalGhost(kGhostKeepVoiceUnread, peerKeys)) return;
+
+	NSMutableArray<NSNumber *> *ids = [NSMutableArray array];
+	BOOL parsed = (channelId != 0) && readMessageIdVector(payload, offset, ids);
+	BOOL hold = NO;
+	if (parsed) {
+		for (NSNumber *messageId in ids) {
+			if ([TLParser isVoiceMediaMessage:messageId channelId:channelId]) {
+				hold = YES;
+				break;
+			}
+		}
+	}
+	if ([TLParser diagEnabled]) {
+		[TLParser diagLog:[NSString stringWithFormat:@"READ-CONTENTS fn=eab5dc38 ch=%lld count=%lu hold=%d",
+		                                             channelId, (unsigned long)ids.count, hold ? 1 : 0]];
+	}
+	if (hold) {
 		request.fakeData = boolTrue();
 	}
 }
