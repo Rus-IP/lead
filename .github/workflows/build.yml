@@ -93,6 +93,9 @@ jobs:
               if: ${{ github.event_name == 'workflow_dispatch' && inputs.decrypted_ipa_url != '' && inputs.publish != false }}
               env:
                   GH_TOKEN: ${{ secrets.FEATHER_DISPATCH_TOKEN }}
+                  SOURCE_REPO: ${{ github.repository }}
+                  SOURCE_RUN_ID: ${{ github.run_id }}
+                  SOURCE_BRANCH: ${{ github.ref_name }}
                   INPUT_TRACK: ${{ inputs.track }}
                   INPUT_TRACK_TITLE: ${{ inputs.track_title }}
                   INPUT_SUBTITLE: ${{ inputs.subtitle }}
@@ -102,17 +105,19 @@ jobs:
                     echo "FEATHER_DISPATCH_TOKEN secret not set; skipping Feather publish."
                     exit 0
                   fi
-                  LEAD_VER="$(awk -F': *' '/^Version:/{print $2; exit}' control 2>/dev/null || true)"
+                  CONTROL_FILE="layout/DEBIAN/control"
+                  [ -f "$CONTROL_FILE" ] || CONTROL_FILE="control"
+                  LEAD_VER="$(awk -F': *' '/^Version:/{print $2; exit}' "$CONTROL_FILE" 2>/dev/null || true)"
                   VERSION_TAG="${LEAD_VER:+Lead $LEAD_VER}"
                   SHORT_SHA="$(git rev-parse --short HEAD)"
                   gh workflow run publish.yml -R Rus-IP/feather-repo \
-                    -f source_repo="${{ github.repository }}" \
-                    -f run_id="${{ github.run_id }}" \
+                    -f source_repo="$SOURCE_REPO" \
+                    -f run_id="$SOURCE_RUN_ID" \
                     -f artifact_name="lead-ipa" \
                     -f app="swiftgram" \
                     -f short_sha="$SHORT_SHA" \
                     -f track="$INPUT_TRACK" \
-                    -f branch="${{ github.ref_name }}" \
+                    -f branch="$SOURCE_BRANCH" \
                     -f track_title="$INPUT_TRACK_TITLE" \
                     -f subtitle="$INPUT_SUBTITLE" \
                     -f notes="$INPUT_NOTES" \
