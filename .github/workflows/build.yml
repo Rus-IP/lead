@@ -110,7 +110,7 @@ jobs:
                   LEAD_VER="$(awk -F': *' '/^Version:/{print $2; exit}' "$CONTROL_FILE" 2>/dev/null || true)"
                   VERSION_TAG="${LEAD_VER:+Lead $LEAD_VER}"
                   SHORT_SHA="$(git rev-parse --short HEAD)"
-                  gh workflow run publish.yml -R Rus-IP/feather-repo \
+                  gh workflow run publish.yml -R Rus-IP/feather-repo --ref main \
                     -f source_repo="$SOURCE_REPO" \
                     -f run_id="$SOURCE_RUN_ID" \
                     -f artifact_name="lead-ipa" \
