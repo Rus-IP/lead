@@ -1,0 +1,123 @@
+name: Bug report
+description: A Lead feature isn't working or behaves unexpectedly
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug! To open Lead's menu, go to **Telegram → Settings → long-press Ask a Question**.
+        Pasting the **Compatibility Check** report below gives us most of the environment details automatically.
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Affected area
+      options:
+        - Ghost Mode
+        - Messages (Anti-Revoke, Edit History, Message Log, Anti Self-Destruct)
+        - Content & Stories (Protected Media, Ads, Stories)
+        - Notifications / Background
+        - Share Extension
+        - Media & Files / Calls / Fake Location / Extras
+        - Lead Menu / UI / Settings
+        - Other
+    validations:
+      required: true
+
+  - type: dropdown
+    id: client
+    attributes:
+      label: Client app
+      options:
+        - Telegram
+        - Swiftgram
+        - Turrit
+        - Nagram
+        - Other
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: App version, Lead version & iOS version
+      description: Client version, Lead version (shown at the bottom of the Lead menu), and your iOS version.
+      placeholder: "e.g. Telegram 13.2, Lead 2.0.3 (122), iOS 18.3"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: install_method
+    attributes:
+      label: Installation method
+      options:
+        - Sideload (ready-made IPA with Lead built in)
+        - Sideload (self-injected IPA)
+        - Jailbreak (rootless)
+        - Jailbreak (rootful)
+        - Jailbreak (RootHide)
+        - Built from source
+    validations:
+      required: true
+
+  - type: textarea
+    id: compat_report
+    attributes:
+      label: Compatibility Check report
+      description: "Open **Lead → Compatibility Check**, tap the copy icon in the top right, and paste the report here."
+      placeholder: |
+        Lead 2.0.3 (122), Telegram 13.2 (...)
+        [OK] API Version: ...
+      render: text
+    validations:
+      required: false
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe what went wrong and what you expected to happen instead.
+      placeholder: |
+        Expected: ...
+        Actual: ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Clear steps to trigger the issue.
+      placeholder: |
+        1. Enable ...
+        2. Restart the app
+        3. Open ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Diagnostics log & screenshots
+      description: >-
+        For network or message bugs: turn on **Lead → Content & Stories → Record diagnostics**,
+        restart the app, reproduce the issue, then tap **Share log** and attach `lead_diag.txt` here
+        (message text is never logged). Screenshots or screen recordings also help.
+      placeholder: Drag and drop lead_diag.txt or screenshots here.
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Before submitting
+      options:
+        - label: I restarted the app after changing Lead settings.
+          required: true
+        - label: If sideloading a ready-made Lead IPA, I did NOT add `Lead.dylib` a second time in my signer.
+          required: false
+        - label: "`Rust MTProto` is turned off in Telegram's Debug menu (tap the Settings tab ~10 times → Debug)."
+          required: false
+        - label: I searched existing issues to make sure this hasn't been reported yet.
+          required: true
