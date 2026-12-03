@@ -13,10 +13,15 @@ on:
                 description: 'Optional: direct URL of a decrypted IPA to inject the fresh Lead.dylib into (an IPA that already has Lead is fine)'
                 required: false
                 type: string
+            runner:
+                description: 'GitHub-hosted macOS runner'
+                default: macos-15-intel
+                type: choice
+                options: [macos-15-intel, macos-latest, macos-15]
 
 jobs:
     build:
-        runs-on: macos-latest
+        runs-on: ${{ inputs.runner || 'macos-15-intel' }}
         steps:
             - uses: actions/checkout@v4
 
@@ -49,7 +54,8 @@ jobs:
               env:
                   IPA_URL: ${{ inputs.decrypted_ipa_url }}
               run: |
-                  curl -fL -A "Mozilla/5.0" -o input.ipa "$IPA_URL"
+                  curl -fsSL -A "Mozilla/5.0" -o input.ipa "$IPA_URL"
+                  case "$(file --mime-type -b input.ipa)" in application/zip|application/x-ios-app) ;; *) echo "::error::Not an IPA"; exit 1 ;; esac
                   python3 tools/inject_ipa.py input.ipa -o Lead-injected.ipa --dylib packages/Lead.dylib
 
             - name: Upload IPA
