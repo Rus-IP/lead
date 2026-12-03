@@ -45,6 +45,8 @@ on:
 
 jobs:
     build:
+        # In the fork only manual runs build: a pull request into the fork's own main is not checked on a Mac.
+        if: github.event_name != 'pull_request' || github.repository == 'w3ltyyy/lead'
         runs-on: ${{ inputs.runner || 'macos-15-intel' }}
         steps:
             - uses: actions/checkout@v4
