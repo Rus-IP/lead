@@ -1011,8 +1011,7 @@ extension Api {
             var effect: Int64?
             var suggestedPost: Api.SuggestedPost?
             var richMessage: Api.RichMessage?
-            var aiStyle: Api.InputAiComposeStyle?
-            init(flags: Int32, replyTo: Api.InputReplyTo?, message: String, entities: [Api.MessageEntity]?, media: Api.InputMedia?, date: Int32, effect: Int64?, suggestedPost: Api.SuggestedPost?, richMessage: Api.RichMessage?, aiStyle: Api.InputAiComposeStyle?) {
+            init(flags: Int32, replyTo: Api.InputReplyTo?, message: String, entities: [Api.MessageEntity]?, media: Api.InputMedia?, date: Int32, effect: Int64?, suggestedPost: Api.SuggestedPost?, richMessage: Api.RichMessage?) {
                 self.flags = flags
                 self.replyTo = replyTo
                 self.message = message
@@ -1022,17 +1021,14 @@ extension Api {
                 self.effect = effect
                 self.suggestedPost = suggestedPost
                 self.richMessage = richMessage
-                self.aiStyle = aiStyle
             }
         }
         class Cons_draftMessageEmpty: TypeConstructorDescription {
             var flags: Int32
             var date: Int32?
-            var aiStyle: Api.InputAiComposeStyle?
-            init(flags: Int32, date: Int32?, aiStyle: Api.InputAiComposeStyle?) {
+            init(flags: Int32, date: Int32?) {
                 self.flags = flags
                 self.date = date
-                self.aiStyle = aiStyle
             }
         }
         case draftMessage(Cons_draftMessage)
@@ -1042,7 +1038,7 @@ extension Api {
             switch self {
             case .draftMessage(let _data):
                 if boxed {
-                    buffer.appendInt32(-1666067206)
+                    buffer.appendInt32(1627271828)
                 }
                 serializeInt32(_data.flags, buffer: buffer, boxed: false)
                 if Int(_data.flags) & Int(1 << 4) != 0 {
@@ -1069,20 +1065,14 @@ extension Api {
                 if Int(_data.flags) & Int(1 << 9) != 0 {
                     _data.richMessage!.serialize(buffer, true)
                 }
-                if Int(_data.flags) & Int(1 << 10) != 0 {
-                    _data.aiStyle!.serialize(buffer, true)
-                }
                 break
             case .draftMessageEmpty(let _data):
                 if boxed {
-                    buffer.appendInt32(583289800)
+                    buffer.appendInt32(453805082)
                 }
                 serializeInt32(_data.flags, buffer: buffer, boxed: false)
                 if Int(_data.flags) & Int(1 << 0) != 0 {
                     serializeInt32(_data.date!, buffer: buffer, boxed: false)
-                }
-                if Int(_data.flags) & Int(1 << 1) != 0 {
-                    _data.aiStyle!.serialize(buffer, true)
                 }
                 break
             }
@@ -1129,12 +1119,6 @@ extension Api {
                     _9 = Api.parse(reader, signature: signature) as? Api.RichMessage
                 }
             }
-            var _10: Api.InputAiComposeStyle?
-            if Int(_1 ?? 0) & Int(1 << 10) != 0 {
-                if let signature = reader.readInt32() {
-                    _10 = Api.parse(reader, signature: signature) as? Api.InputAiComposeStyle
-                }
-            }
             let _c1 = _1 != nil
             let _c2 = (Int(_1 ?? 0) & Int(1 << 4) == 0) || _2 != nil
             let _c3 = _3 != nil
@@ -1144,9 +1128,8 @@ extension Api {
             let _c7 = (Int(_1 ?? 0) & Int(1 << 7) == 0) || _7 != nil
             let _c8 = (Int(_1 ?? 0) & Int(1 << 8) == 0) || _8 != nil
             let _c9 = (Int(_1 ?? 0) & Int(1 << 9) == 0) || _9 != nil
-            let _c10 = (Int(_1 ?? 0) & Int(1 << 10) == 0) || _10 != nil
-            if _c1 && _c2 && _c3 && _c4 && _c5 && _c6 && _c7 && _c8 && _c9 && _c10 {
-                return Api.DraftMessage.draftMessage(Cons_draftMessage(flags: _1!, replyTo: _2, message: _3!, entities: _4, media: _5, date: _6!, effect: _7, suggestedPost: _8, richMessage: _9, aiStyle: _10))
+            if _c1 && _c2 && _c3 && _c4 && _c5 && _c6 && _c7 && _c8 && _c9 {
+                return Api.DraftMessage.draftMessage(Cons_draftMessage(flags: _1!, replyTo: _2, message: _3!, entities: _4, media: _5, date: _6!, effect: _7, suggestedPost: _8, richMessage: _9))
             }
             else {
                 return nil
@@ -1159,17 +1142,10 @@ extension Api {
             if Int(_1 ?? 0) & Int(1 << 0) != 0 {
                 _2 = reader.readInt32()
             }
-            var _3: Api.InputAiComposeStyle?
-            if Int(_1 ?? 0) & Int(1 << 1) != 0 {
-                if let signature = reader.readInt32() {
-                    _3 = Api.parse(reader, signature: signature) as? Api.InputAiComposeStyle
-                }
-            }
             let _c1 = _1 != nil
             let _c2 = (Int(_1 ?? 0) & Int(1 << 0) == 0) || _2 != nil
-            let _c3 = (Int(_1 ?? 0) & Int(1 << 1) == 0) || _3 != nil
-            if _c1 && _c2 && _c3 {
-                return Api.DraftMessage.draftMessageEmpty(Cons_draftMessageEmpty(flags: _1!, date: _2, aiStyle: _3))
+            if _c1 && _c2 {
+                return Api.DraftMessage.draftMessageEmpty(Cons_draftMessageEmpty(flags: _1!, date: _2))
             }
             else {
                 return nil
