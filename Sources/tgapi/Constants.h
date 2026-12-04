@@ -102,7 +102,7 @@
 #define kFakeDeviceName @"LeadFakeDeviceName"
 // TL layers Lead's parser understands (Sources/tgapi/api_sources).
 #define kLeadApiLayerMin 232
-#define kLeadApiLayerMax 236
+#define kLeadApiLayerMax 233
 // Hide the proxy sponsor channel and PSA banners from help.getPromoData.
 #define kHideProxyPromo @"LeadHideProxyPromo"
 
