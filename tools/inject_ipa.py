@@ -5,7 +5,11 @@
 # Sign the result as usual, WITHOUT adding Lead.dylib again in the signer.
 #
 #   python3 tools/inject_ipa.py Telegram.ipa [-o Telegram-Lead.ipa] [--dylib Lead.dylib]
-#                               [--all-extensions] [--remove sideloadFixer] [--extra other.dylib]
+#                               [--bundle Lead.bundle] [--all-extensions] [--remove sideloadFixer]
+#                               [--extra other.dylib]
+#
+# Lead.bundle (Lead's menu texts in every language) goes to Payload/<app>/Lead.bundle,
+# replacing any copy already there; Lead finds it next to its Frameworks folder.
 #
 # Extra dylibs that link CydiaSubstrate.framework get it copied into Frameworks
 # (--substrate).
@@ -180,6 +184,8 @@ def main():
     parser.add_argument('ipa')
     parser.add_argument('-o', '--output')
     parser.add_argument('--dylib', default=default_dylib)
+    parser.add_argument('--bundle', default=os.path.join(here, '..', 'Lead.bundle'),
+                        help="Lead's texts (default: the repository's Lead.bundle); --bundle '' leaves the IPA's own")
     parser.add_argument('--all-extensions', action='store_true', help='inject into every extension, not just notifications and share')
     parser.add_argument('--remove', action='append', default=[], metavar='NAME',
                         help='drop already injected dylibs whose path contains NAME (e.g. sideloadFixer)')
@@ -191,6 +197,8 @@ def main():
 
     if not os.path.isfile(args.dylib):
         sys.exit('Lead.dylib not found at %s (build with `make package FINALPACKAGE=1` or pass --dylib)' % args.dylib)
+    if args.bundle and not os.path.isdir(args.bundle):
+        sys.exit("Lead.bundle not found at %s (pass --bundle, or --bundle '' to keep the IPA's own)" % args.bundle)
     output = args.output or os.path.splitext(args.ipa)[0] + '-Lead.ipa'
     work = tempfile.mkdtemp(prefix='lead-ipa-')
     try:
@@ -204,6 +212,13 @@ def main():
         frameworks = os.path.join(app, 'Frameworks')
         os.makedirs(frameworks, exist_ok=True)
         shutil.copy2(args.dylib, os.path.join(frameworks, 'Lead.dylib'))
+        if args.bundle:
+            target = os.path.join(app, 'Lead.bundle')
+            replaced = os.path.isdir(target)
+            if replaced:
+                shutil.rmtree(target)
+            shutil.copytree(args.bundle, target)
+            print('Lead.bundle %s' % ('replaced' if replaced else 'added'))
 
         executable, _ = bundle_executable(app)
         print('%s:' % apps[0])
