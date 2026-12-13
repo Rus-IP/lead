@@ -1,4 +1,5 @@
 #import "Headers.h"
+#import <QuartzCore/QuartzCore.h>
 #include <zlib.h>
 
 // Forward declaration — defined later in this file, used inside hooked_block
@@ -133,6 +134,69 @@ static BOOL LeadIsSendFunction(int32_t functionID) {
          functionID == kMessagesForwardMessages;
 }
 
+// Responses verified against Telegram Layer 233 (swift_scheme.tl) to contain no
+// User, Chat, Message, StoryItem, Update, PromoData, StarsAmount, or RestrictionReason.
+// Skipping Lead's TLParser/Mirror/byte-scan pass on these avoids redundant work on
+// large sticker/emoji/GIF/config payloads on MTProto's network queue.
+static BOOL LeadShouldSkipResponseParsing(int32_t functionID) {
+  switch ((uint32_t)functionID) {
+    // Stickers
+    case 0xd5a5d3a1U: // messages.getStickers
+    case 0xb8a0a1a8U: // messages.getAllStickers
+    case 0xc8a0ec74U: // messages.getStickerSet
+    case 0x64780b14U: // messages.getFeaturedStickers
+    case 0x7ed094a1U: // messages.getOldFeaturedStickers
+    case 0x9da9403bU: // messages.getRecentStickers
+    case 0x57f17692U: // messages.getArchivedStickers
+    case 0x640f82b8U: // messages.getMaskStickers
+    case 0xcc5b67ccU: // messages.getAttachedStickers
+    case 0x04f1aaa9U: // messages.getFavedStickers
+    case 0xd0b5e1fcU: // messages.getMyStickers
+    // Emoji, GIFs, and static reaction catalogs
+    case 0x5cf09635U: // messages.getSavedGifs
+    case 0xd9ab0f54U: // messages.getCustomEmojiDocuments
+    case 0xfbfca18fU: // messages.getEmojiStickers
+    case 0x0ecf6736U: // messages.getFeaturedEmojiStickers
+    case 0x35a0e062U: // messages.getEmojiKeywords
+    case 0x1508b6afU: // messages.getEmojiKeywordsDifference
+    case 0x4e9963b2U: // messages.getEmojiKeywordsLanguages
+    case 0x7488ce5bU: // messages.getEmojiGroups
+    case 0x2ecd56cdU: // messages.getEmojiStatusGroups
+    case 0x21a548f3U: // messages.getEmojiProfilePhotoGroups
+    case 0x1dd840f5U: // messages.getEmojiStickerGroups
+    case 0x18dea0acU: // messages.getAvailableReactions
+    case 0xbb8125baU: // messages.getTopReactions
+    case 0x39461db2U: // messages.getRecentReactions
+    case 0x3637e05bU: // messages.getSavedReactionTags
+    case 0xbdf93428U: // messages.getDefaultTagReactions
+    case 0xd6753386U: // account.getDefaultEmojiStatuses
+    case 0x0f578105U: // account.getRecentEmojiStatuses
+    case 0xe2750328U: // account.getDefaultProfilePhotoEmojis
+    case 0x915860aeU: // account.getDefaultGroupPhotoEmojis
+    case 0xa60ab9ceU: // account.getDefaultBackgroundEmojis
+    case 0x7727a7d5U: // account.getChannelDefaultEmojiStatuses
+    case 0x35a9e0d5U: // account.getChannelRestrictedStatusEmojis
+    case 0x2e7b4543U: // account.getCollectibleEmojiStatuses
+    // Static config, themes, wallpapers, langpacks (NOT help.getPromoData)
+    case 0xc4f9186bU: // help.getConfig
+    case 0x1fb33026U: // help.getNearestDc
+    case 0x61e3f854U: // help.getAppConfig
+    case 0x735787a8U: // help.getCountriesList
+    case 0x7206e458U: // account.getThemes
+    case 0xd638de89U: // account.getChatThemes
+    case 0x07967d36U: // account.getWallPapers
+    case 0x65ad71dcU: // account.getMultiWallPapers
+    case 0xe1902288U: // account.getSavedRingtones
+    case 0xf2f2330aU: // langpack.getLangPack
+    case 0xefea3803U: // langpack.getStrings
+    case 0xcd984aa5U: // langpack.getDifference
+    case 0x42c6978fU: // langpack.getLanguages
+      return YES;
+    default:
+      return NO;
+  }
+}
+
 // Biggest payload the notification service extension will patch: it runs under a
 // tight memory limit, and going over it means the server's "You have a new message".
 static const NSUInteger kLeadExtensionPatchLimit = 2 << 20;
@@ -175,13 +239,27 @@ static __weak id sLeadRequestService;
   self.functionID = [NSNumber numberWithInt:functionID];
 
   id (^hooked_block)(NSData *) = ^(NSData *inputData) {
-    // File chunks hold nothing to patch; don't copy and scan up to 1 MB per part.
+    // File chunks and static sticker/emoji/config responses hold nothing to patch.
     BOOL inExtension = LeadIsNotificationExtensionProcess();
-    if (functionID == kUploadGetFile || functionID == kUploadGetCdnFile ||
-        (inExtension && inputData.length > kLeadExtensionPatchLimit)) {
-      return responseParser(inputData);
+    BOOL skipLead = (functionID == kUploadGetFile || functionID == kUploadGetCdnFile ||
+                     (inExtension && inputData.length > kLeadExtensionPatchLimit) ||
+                     LeadShouldSkipResponseParsing(functionID));
+    if (skipLead) {
+      CFTimeInterval t1 = CACurrentMediaTime();
+      id result = responseParser(inputData);
+      double tgMs = (CACurrentMediaTime() - t1) * 1000.0;
+      if (tgMs >= 100.0) {
+        LeadPerfLog([NSString stringWithFormat:@"%@resp fn=%08x in=%lu lead=0.0 tg=%.1f skip=1 patch=0",
+                                               inExtension ? @"nse " : @"",
+                                               (uint32_t)functionID,
+                                               (unsigned long)inputData.length,
+                                               tgMs]);
+      }
+      return result;
     }
 
+    LeadPerfNetEnter();
+    CFTimeInterval t0 = CACurrentMediaTime();
     NSNumber *functionIDNumber = [NSNumber numberWithUnsignedInt:functionID];
     NSData *parsed =
         [TLParser handleResponse:inputData functionID:functionIDNumber];
@@ -218,7 +296,20 @@ static __weak id sLeadRequestService;
     if (inExtension && toUse != inputData) {
       [TLParser bridgeNotePatched];
     }
+    CFTimeInterval t1 = CACurrentMediaTime();
+    LeadPerfNetLeave();
+
     id result = responseParser(toUse);
+    double leadMs = (t1 - t0) * 1000.0;
+    double tgMs = (CACurrentMediaTime() - t1) * 1000.0;
+    if (leadMs >= 30.0 || tgMs >= 100.0) {
+      LeadPerfLog([NSString stringWithFormat:@"%@resp fn=%08x in=%lu lead=%.1f tg=%.1f skip=0 patch=%d",
+                                             inExtension ? @"nse " : @"",
+                                             (uint32_t)functionID,
+                                             (unsigned long)inputData.length,
+                                             leadMs, tgMs,
+                                             toUse != inputData ? 1 : 0]);
+    }
     if ([TLParser diagEnabled]) {
       [TLParser diagResponse:functionID inLength:(NSInteger)inputData.length patched:toUse != inputData result:result];
     }
@@ -674,10 +765,11 @@ static NSData *stripIosRestrictionRules(NSData *data) {
   }
 
   if (data && data.length >= 4) {
+    NSUInteger inLen = data.length;
     int32_t ctor = 0;
     memcpy(&ctor, data.bytes, 4);
-    // customLog2(@"[Lead] parseMessage: len=%lu ctor=0x%08X", (unsigned
-    // long)data.length, (uint32_t)ctor);
+    LeadPerfNetEnter();
+    CFTimeInterval t0 = CACurrentMediaTime();
 
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
     BOOL antiRevoke = [defaults boolForKey:kAntiRevoke];
@@ -746,12 +838,24 @@ static NSData *stripIosRestrictionRules(NSData *data) {
       }
     }
 
-    if (modified) {
-      if (inExtension) {
-        [TLParser bridgeNotePatched];
-      }
-      return %orig(data);
+    if (modified && inExtension) {
+      [TLParser bridgeNotePatched];
     }
+    CFTimeInterval t1 = CACurrentMediaTime();
+    LeadPerfNetLeave();
+
+    id result = modified ? %orig(data) : %orig;
+    double leadMs = (t1 - t0) * 1000.0;
+    double tgMs = (CACurrentMediaTime() - t1) * 1000.0;
+    if (leadMs >= 30.0 || tgMs >= 100.0) {
+      LeadPerfLog([NSString stringWithFormat:@"%@upd ctor=%08x in=%lu lead=%.1f tg=%.1f patch=%d",
+                                             inExtension ? @"nse " : @"",
+                                             (uint32_t)ctor,
+                                             (unsigned long)inLen,
+                                             leadMs, tgMs,
+                                             modified ? 1 : 0]);
+    }
+    return result;
   }
   return %orig;
 }
@@ -810,6 +914,8 @@ extern "C" BOOL LeadSendRawRequest(NSData *payload, void (^done)(NSData *result,
   if (inExtension) {
     return;
   }
+
+  LeadPerfStartMonitors();
 
   // The extension reads what the app last wrote, and hands back what it saw.
   void (^sync)(NSNotification *) = ^(__unused NSNotification *note) {

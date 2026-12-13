@@ -93,6 +93,8 @@
 #define kDisableAllAds @"disableAllAds"
 #define kDisableForwardRestriction @"disableForwardRestriction"
 #define kLeadDiagnostics @"LeadDiagnostics"
+#define kLeadBugMark @"LeadBugMark"
+#define kLeadBugMarkCount @"LeadBugMarkCount"
 // account.setContentSettings: the switch Telegram only shows when 18+ content is already on.
 #define kSensitiveContent @"LeadSensitiveContent"
 #define kAccountGetContentSettings -1952756306 // account.getContentSettings#8b9b4dae

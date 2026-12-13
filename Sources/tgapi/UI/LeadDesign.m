@@ -50,7 +50,7 @@ void LeadSetBool(NSString *key, BOOL value) {
   static NSSet<NSString *> *liveKeys;
   static dispatch_once_t once;
   dispatch_once(&once, ^{
-    liveKeys = [NSSet setWithArray:@[ kDeletionBanner, kShowPeerInfo, kForwardDropAuthor, kConfirmCalls, kProfileChangesLog, kLeadDiagnostics,
+    liveKeys = [NSSet setWithArray:@[ kDeletionBanner, kShowPeerInfo, kForwardDropAuthor, kConfirmCalls, kProfileChangesLog, kLeadDiagnostics, kLeadBugMark,
                                       kAntiRevokePrivate, kAntiRevokeGroups, kAntiRevokeChannels,
                                       kDeletionBannerPrivate, kDeletionBannerGroups, kDeletionBannerChannels ]];
   });

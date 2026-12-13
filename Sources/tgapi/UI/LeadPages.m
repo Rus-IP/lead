@@ -1,4 +1,5 @@
 #import "LeadMenu.h"
+#import "LeadBugMark.h"
 #import "Headers.h"
 #import "Icons.h"
 #import "../Headers.h"
@@ -523,6 +524,121 @@ static LeadRow *LeadChatScopeRow(NSString *prefix, NSString *titleKey, NSString 
   return row;
 }
 
+static LeadSection *LeadDiagnosticsSection(void) {
+  // Off by default: traces network patching and message flags on a real device (see TLParser diagnostics).
+  LeadRow *diagShare = [LeadRow link:@"UI_DIAG_SHARE" symbol:@"square.and.arrow.up" tap:^(UIViewController *host) {
+    [TLParser diagLog:LeadDiagStateLine()];
+    [TLParser diagLog:LeadDiagSignLine()];
+    // Let the queued write land before copying the file.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+      NSFileManager *fm = [NSFileManager defaultManager];
+      NSMutableArray<NSURL *> *items = [NSMutableArray array];
+      NSString *diagPath = [TLParser diagLogPath];
+      if ([fm fileExistsAtPath:diagPath] && [[fm attributesOfItemAtPath:diagPath error:nil] fileSize] > 0) {
+        NSString *copy = [NSTemporaryDirectory() stringByAppendingPathComponent:@"lead_diag.txt"];
+        [fm removeItemAtPath:copy error:nil];
+        if ([fm copyItemAtPath:diagPath toPath:copy error:nil]) {
+          [items addObject:[NSURL fileURLWithPath:copy]];
+        }
+      }
+      NSString *perfPath = LeadPerfLogPath();
+      if ([fm fileExistsAtPath:perfPath] && [[fm attributesOfItemAtPath:perfPath error:nil] fileSize] > 0) {
+        NSString *copy = [NSTemporaryDirectory() stringByAppendingPathComponent:@"lead_perf.txt"];
+        [fm removeItemAtPath:copy error:nil];
+        if ([fm copyItemAtPath:perfPath toPath:copy error:nil]) {
+          [items addObject:[NSURL fileURLWithPath:copy]];
+        }
+      }
+      if (items.count == 0) {
+        [LeadToast showText:LeadL(@"UI_DIAG_EMPTY") symbol:@"exclamationmark.circle" inView:host.view];
+        return;
+      }
+      UIActivityViewController *share = [[UIActivityViewController alloc] initWithActivityItems:items applicationActivities:nil];
+      share.popoverPresentationController.sourceView = host.view;
+      share.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX(host.view.bounds), CGRectGetMidY(host.view.bounds), 1, 1);
+      [host presentViewController:share animated:YES completion:nil];
+    });
+  }];
+  diagShare.valueBlock = ^NSString * {
+    NSInteger size = [TLParser diagLogSize] + LeadPerfLogSize();
+    return size > 0 ? [NSByteCountFormatter stringFromByteCount:size countStyle:NSByteCountFormatterCountStyleFile] : nil;
+  };
+  LeadRow *diagClear = [LeadRow link:@"UI_DIAG_CLEAR" symbol:@"trash" tap:^(UIViewController *host) {
+    [TLParser diagClear];
+    LeadPerfLogClear();
+    [LeadToast showText:LeadL(@"UI_CLEARED") symbol:@"trash" inView:host.view];
+  }];
+  diagClear.style = LeadRowStyleAction;
+  diagClear.destructive = YES;
+  LeadSection *diagnostics = [LeadSection title:@"UI_DIAG_SECTION" rows:@[
+    [LeadRow toggle:kLeadDiagnostics title:@"UI_DIAG_TITLE" subtitle:@"UI_DIAG_SUBTITLE" symbol:@"stethoscope"],
+    diagShare,
+    diagClear,
+  ]];
+  diagnostics.footerKey = @"UI_DIAG_FOOTER";
+  return diagnostics;
+}
+
+LeadPage *LeadBugMarkPage(void) {
+  LeadRow *bugMarkToggle = [LeadRow toggle:kLeadBugMark title:@"UI_BUGMARK_TITLE" subtitle:@"UI_BUGMARK_SUBTITLE" symbol:@"flag"];
+  bugMarkToggle.toggleBlock = ^(BOOL on, __unused UIViewController *host) {
+    LeadBugMarkApply(on);
+  };
+
+  LeadRow *shareMarks = [LeadRow link:@"UI_BUGMARK_SHARE" symbol:@"square.and.arrow.up" tap:^(UIViewController *host) {
+    __weak UIViewController *weakHost = host;
+    LeadBugMarkZip(^(NSURL *zipURL, __unused NSUInteger markCount) {
+      UIViewController *strongHost = weakHost;
+      if (!strongHost) return;
+      if (!zipURL) {
+        [LeadToast showText:LeadL(@"UI_BUGMARK_EMPTY") symbol:@"exclamationmark.circle" inView:strongHost.view];
+        return;
+      }
+      UIActivityViewController *share = [[UIActivityViewController alloc] initWithActivityItems:@[ zipURL ] applicationActivities:nil];
+      share.popoverPresentationController.sourceView = strongHost.view;
+      share.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX(strongHost.view.bounds), CGRectGetMidY(strongHost.view.bounds), 1, 1);
+      [strongHost presentViewController:share animated:YES completion:nil];
+    });
+  }];
+  shareMarks.valueBlock = ^NSString * {
+    NSUInteger count = LeadBugMarkCountOnDisk();
+    return count > 0 ? [NSString stringWithFormat:@"%lu", (unsigned long)count] : nil;
+  };
+
+  LeadRow *resetMarks = [LeadRow link:@"UI_BUGMARK_RESET" symbol:@"trash" tap:^(UIViewController *host) {
+    __weak UIViewController *weakHost = host;
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:LeadL(@"UI_BUGMARK_RESET_TITLE")
+                                                                   message:LeadL(@"UI_BUGMARK_RESET_MESSAGE")
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:LeadL(@"CANCEL") style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:LeadL(@"UI_BUGMARK_RESET") style:UIAlertActionStyleDestructive handler:^(__unused UIAlertAction *action) {
+      LeadBugMarkReset(^(__unused NSUInteger deleted) {
+        UIViewController *strongHost = weakHost;
+        if (strongHost) [LeadToast showText:LeadL(@"UI_CLEARED") symbol:@"trash" inView:strongHost.view];
+      });
+    }]];
+    [host presentViewController:alert animated:YES completion:nil];
+  }];
+  resetMarks.style = LeadRowStyleAction;
+  resetMarks.destructive = YES;
+
+  LeadSection *bugMarkSection = [LeadSection title:@"UI_BUGMARK_TITLE" rows:@[
+    bugMarkToggle,
+    shareMarks,
+    resetMarks,
+  ]];
+  bugMarkSection.footerKey = @"UI_BUGMARK_FOOTER";
+
+  LeadPage *page = [LeadPage new];
+  page.titleKey = @"UI_BUGMARK_TITLE";
+  page.symbol = @"flag";
+  page.sections = @[
+    bugMarkSection,
+    LeadDiagnosticsSection(),
+  ];
+  return page;
+}
+
 NSArray<LeadPage *> *LeadFeaturePages(void) {
   LeadRow *keepScope = LeadChatScopeRow(@"LeadAntiRevoke", @"UI_SCOPE_KEEP_TITLE", @"UI_SCOPE_KEEP_FOOTER");
   LeadRow *bannerScope = LeadChatScopeRow(@"LeadDeletionBanner", @"UI_SCOPE_BANNER_TITLE", @"UI_SCOPE_BANNER_FOOTER");
@@ -575,42 +691,7 @@ NSArray<LeadPage *> *LeadFeaturePages(void) {
     ]],
   ];
 
-  // Off by default: traces network patching and message flags on a real device (see TLParser diagnostics).
-  LeadRow *diagShare = [LeadRow link:@"UI_DIAG_SHARE" symbol:@"square.and.arrow.up" tap:^(UIViewController *host) {
-    [TLParser diagLog:LeadDiagStateLine()];
-    [TLParser diagLog:LeadDiagSignLine()];
-    // Let the queued write land before copying the file.
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-      NSString *path = [TLParser diagLogPath];
-      if (![[NSFileManager defaultManager] fileExistsAtPath:path]) {
-        [LeadToast showText:LeadL(@"UI_DIAG_EMPTY") symbol:@"exclamationmark.circle" inView:host.view];
-        return;
-      }
-      NSString *copy = [NSTemporaryDirectory() stringByAppendingPathComponent:@"lead_diag.txt"];
-      [[NSFileManager defaultManager] removeItemAtPath:copy error:nil];
-      [[NSFileManager defaultManager] copyItemAtPath:path toPath:copy error:nil];
-      UIActivityViewController *share = [[UIActivityViewController alloc] initWithActivityItems:@[ [NSURL fileURLWithPath:copy] ] applicationActivities:nil];
-      share.popoverPresentationController.sourceView = host.view;
-      share.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX(host.view.bounds), CGRectGetMidY(host.view.bounds), 1, 1);
-      [host presentViewController:share animated:YES completion:nil];
-    });
-  }];
-  diagShare.valueBlock = ^NSString * {
-    NSInteger size = [TLParser diagLogSize];
-    return size > 0 ? [NSByteCountFormatter stringFromByteCount:size countStyle:NSByteCountFormatterCountStyleFile] : nil;
-  };
-  LeadRow *diagClear = [LeadRow link:@"UI_DIAG_CLEAR" symbol:@"trash" tap:^(UIViewController *host) {
-    [TLParser diagClear];
-    [LeadToast showText:LeadL(@"UI_CLEARED") symbol:@"trash" inView:host.view];
-  }];
-  diagClear.style = LeadRowStyleAction;
-  diagClear.destructive = YES;
-  LeadSection *diagnostics = [LeadSection title:@"UI_DIAG_SECTION" rows:@[
-    [LeadRow toggle:kLeadDiagnostics title:@"UI_DIAG_TITLE" subtitle:@"UI_DIAG_SUBTITLE" symbol:@"stethoscope"],
-    diagShare,
-    diagClear,
-  ]];
-  diagnostics.footerKey = @"UI_DIAG_FOOTER";
+  LeadSection *diagnostics = LeadDiagnosticsSection();
 
   LeadRow *sensitive = [LeadRow toggle:kSensitiveContent title:@"UI_SENSITIVE_TITLE" subtitle:@"UI_SENSITIVE_SUBTITLE" symbol:@"eye.trianglebadge.exclamationmark"];
   sensitive.toggleBlock = ^(BOOL on, UIViewController *host) {

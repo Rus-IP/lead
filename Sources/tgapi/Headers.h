@@ -30,6 +30,7 @@
 + (void)diagClear;
 + (NSString *)diagLogPath;
 + (NSInteger)diagLogSize;
++ (NSString *)perfCountersSummary;
 + (NSData *)stripAntiSelfDestruct:(NSData *)data;
 + (BOOL)isMessageSelfDestructing:(NSNumber *)msgId;
 + (BOOL)isMessageSelfDestructing:(NSNumber *)msgId channelId:(int64_t)channelId;
@@ -107,6 +108,19 @@ void LeadSetGhostPeerEnabled(NSString *primaryKey, NSArray<NSString *> *aliases,
                              NSString *title, BOOL enabled);
 NSArray<NSDictionary *> *LeadGhostPeerRecords(void);
 void LeadRemoveGhostPeer(NSString *primaryKey);
+void LeadPerfLog(NSString *line);
+void LeadMarkLog(NSString *line);
+void LeadDiagRingRecord(NSString *line);
+void LeadPerfStartMonitors(void);
+void LeadPerfSetMainPhase(const char *phase);
+void LeadPerfNetEnter(void);
+void LeadPerfNetLeave(void);
+void LeadPerfRecordLayoutMs(double ms);
+NSString *LeadPerfLogPath(void);
+NSInteger LeadPerfLogSize(void);
+void LeadPerfLogClear(void);
+NSArray<NSDictionary *> *LeadDiagLaunchLines(void);
+NSArray<NSDictionary *> *LeadDiagRecentLines(void);
 #ifdef __cplusplus
 }
 #endif

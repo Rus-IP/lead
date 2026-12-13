@@ -1,6 +1,7 @@
 #import <UIKit/UIKit.h>
 #import <AVFoundation/AVFoundation.h>
 #import "Headers.h"
+#import <QuartzCore/QuartzCore.h>
 #import "../Logger/Logger.h"
 #import "LeadMenu.h"
 #import "../Headers.h"
@@ -1538,6 +1539,10 @@ static void LeadPlaceHeaderRow(UIViewController *controller) {
         return;
     }
     
+    BOOL isMain = [NSThread isMainThread];
+    CFTimeInterval leadT0 = isMain ? CACurrentMediaTime() : 0;
+    if (isMain) LeadPerfSetMainPhase("layout");
+
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
         activeMessageNodes = [NSHashTable weakObjectsHashTable];
@@ -1560,6 +1565,11 @@ static void LeadPlaceHeaderRow(UIViewController *controller) {
     LeadBadgeKind kind = isDeletedMsg ? LeadBadgeKindDeleted : isEditedMsg ? LeadBadgeKindEdited : isSelfDestructMsg ? LeadBadgeKindTimer : LeadBadgeKindNone;
     NSString *editKey = isEditedMsg ? [TLParser editKeyForNode:self] : nil;
     NSString *peerTag = msgId ? [TLParser peerTagForNode:self] : nil;
+
+    if (isMain) {
+        LeadPerfSetMainPhase("none");
+        LeadPerfRecordLayoutMs((CACurrentMediaTime() - leadT0) * 1000.0);
+    }
 
     ASDisplayNode *node = (ASDisplayNode *)self;
     dispatch_async(dispatch_get_main_queue(), ^{

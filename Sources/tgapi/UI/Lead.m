@@ -1,5 +1,6 @@
 #import "Headers.h"
 #import "LeadMenu.h"
+#import "LeadBugMark.h"
 #import <objc/runtime.h>
 
 // Announcements are fetched from this JSON file on GitHub
@@ -19,6 +20,7 @@ typedef NS_ENUM(NSInteger, LeadHomeSection) {
 
 typedef NS_ENUM(NSInteger, LeadGeneralRow) {
   LeadGeneralRowCompat = 0,
+  LeadGeneralRowBugMark,
   LeadGeneralRowLanguage,
   LeadGeneralRowExport,
   LeadGeneralRowImport,
@@ -282,6 +284,12 @@ static NSDictionary<NSString *, NSString *> *LeadLanguageNames(void) {
       LeadPage *page = self.pages[indexPath.row];
       [(LeadCell *)cell showValue:[self valueForPage:page] chevron:YES];
       [((LeadCell *)cell).tile setActive:page.enabledCount > 0 animated:YES];
+    } else if (indexPath.section == LeadHomeSectionGeneral && indexPath.row == LeadGeneralRowBugMark && [cell isKindOfClass:[LeadCell class]]) {
+      BOOL on = [[NSUserDefaults standardUserDefaults] boolForKey:kLeadBugMark];
+      NSUInteger count = LeadBugMarkCountOnDisk();
+      NSString *val = on ? (count > 0 ? [NSString stringWithFormat:LeadL(@"UI_BUGMARK_ROW_ON"), (unsigned long)count] : LeadL(@"UI_BUGMARK_ROW_ON_EMPTY")) : LeadL(@"UI_OFF");
+      [(LeadCell *)cell showValue:val chevron:YES];
+      [((LeadCell *)cell).tile setActive:on animated:YES];
     }
   }
 }
@@ -321,14 +329,18 @@ static NSDictionary<NSString *, NSString *> *LeadLanguageNames(void) {
     NSStringCompareOptions options = NSCaseInsensitiveSearch | NSDiacriticInsensitiveSearch;
     NSMutableArray *allPages = [NSMutableArray arrayWithObject:self.ghostPage];
     [allPages addObjectsFromArray:self.pages];
+    [allPages addObject:LeadBugMarkPage()];
     for (LeadPage *page in allPages) {
       if ([LeadL(page.titleKey) rangeOfString:query options:options].location != NSNotFound) [results addObject:page];
     }
+    NSMutableSet<NSString *> *seenRowKeys = [NSMutableSet set];
     for (LeadPage *page in allPages) {
       for (LeadSection *section in page.sections) {
         for (LeadRow *row in section.rows) {
+          if (row.titleKey && [seenRowKeys containsObject:row.titleKey]) continue;
           if ([row.title rangeOfString:query options:options].location != NSNotFound ||
               (row.subtitle && [row.subtitle rangeOfString:query options:options].location != NSNotFound)) {
+            if (row.titleKey) [seenRowKeys addObject:row.titleKey];
             [results addObject:row];
           }
         }
@@ -393,6 +405,13 @@ static NSDictionary<NSString *, NSString *> *LeadLanguageNames(void) {
     if (indexPath.row == LeadGeneralRowCompat) {
       [cell configureTitle:LeadL(@"UI_COMPAT_TITLE") subtitle:LeadL(@"UI_COMPAT_SUBTITLE") symbol:@"checkmark.shield"];
       [cell showValue:nil chevron:YES];
+    } else if (indexPath.row == LeadGeneralRowBugMark) {
+      BOOL on = [[NSUserDefaults standardUserDefaults] boolForKey:kLeadBugMark];
+      NSUInteger count = LeadBugMarkCountOnDisk();
+      NSString *val = on ? (count > 0 ? [NSString stringWithFormat:LeadL(@"UI_BUGMARK_ROW_ON"), (unsigned long)count] : LeadL(@"UI_BUGMARK_ROW_ON_EMPTY")) : LeadL(@"UI_OFF");
+      [cell configureTitle:LeadL(@"UI_BUGMARK_TITLE") subtitle:LeadL(@"UI_BUGMARK_SUBTITLE") symbol:@"flag"];
+      [cell showValue:val chevron:YES];
+      [cell.tile setActive:on animated:NO];
     } else if (indexPath.row == LeadGeneralRowLanguage) {
       NSString *code = [[NSUserDefaults standardUserDefaults] stringForKey:@"LeadLanguage"] ?: @"en";
       [cell configureTitle:LeadL(@"LANGUAGE_SECTION_HEADER") subtitle:nil symbol:@"globe"];
@@ -511,6 +530,8 @@ static NSDictionary<NSString *, NSString *> *LeadLanguageNames(void) {
   case LeadHomeSectionGeneral:
     if (indexPath.row == LeadGeneralRowCompat) {
       [self.navigationController pushViewController:[LeadCompatViewController new] animated:YES];
+    } else if (indexPath.row == LeadGeneralRowBugMark) {
+      [self openPage:LeadBugMarkPage()];
     } else if (indexPath.row == LeadGeneralRowLanguage) {
       [self.navigationController pushViewController:[LanguageSelector new] animated:YES];
     } else if (indexPath.row == LeadGeneralRowExport) {

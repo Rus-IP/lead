@@ -5,6 +5,27 @@ import tgapiC
 class TLParser: NSObject {
     @objc static var sharedContext: Any?
 
+    @inline(__always)
+    private static func timedSync<T>(_ queueName: String, on queue: DispatchQueue, _ body: () -> T) -> T {
+        let t0 = CFAbsoluteTimeGetCurrent()
+        let result = queue.sync(execute: body)
+        let ms = (CFAbsoluteTimeGetCurrent() - t0) * 1000.0
+        if ms >= 20.0 {
+            let thr = Thread.isMainThread ? "main" : "bg"
+            LeadPerfLog(String(format: "qwait q=%@ thr=%@ ms=%.1f", queueName, thr, ms))
+        }
+        return result
+    }
+
+    private static func udSetTimed(_ value: Any?, forKey key: String, count: Int, alwaysLog: Bool = false) {
+        let t0 = CFAbsoluteTimeGetCurrent()
+        UserDefaults.standard.set(value, forKey: key)
+        let ms = (CFAbsoluteTimeGetCurrent() - t0) * 1000.0
+        if alwaysLog || ms >= 5.0 {
+            LeadPerfLog(String(format: "udwrite key=%@ n=%d ms=%.1f", key, count, ms))
+        }
+    }
+
     // Thread-safe set of message IDs saved from deletion.
     private static let deletedQueue = DispatchQueue(label: "com.lead.deletedIds",
                                                     attributes: .concurrent)
@@ -112,14 +133,13 @@ class TLParser: NSObject {
     }
 
     private static func writeDeleted(ids: [Int32], channelKeys: [String], peers: [String: String]) {
-        let defaults = UserDefaults.standard
-        defaults.set(ids, forKey: udKey)
-        defaults.set(channelKeys, forKey: channelUdKey)
-        defaults.set(peers, forKey: deletedPeersUdKey)
+        udSetTimed(ids, forKey: udKey, count: ids.count)
+        udSetTimed(channelKeys, forKey: channelUdKey, count: channelKeys.count)
+        udSetTimed(peers, forKey: deletedPeersUdKey, count: peers.count)
     }
 
     private static func isDeleted(id: Int32, channelId: Int64?, peerTag: String? = nil) -> Bool {
-        return deletedQueue.sync {
+        return timedSync("deleted", on: deletedQueue) {
             if let channelId = channelId {
                 return _deletedChannelKeys.contains(channelKey(channelId, id))
             }
@@ -168,12 +188,12 @@ class TLParser: NSObject {
         selfDestructQueue.async(flags: .barrier) {
             guard !_selfDestructLoaded else { return }
             _selfDestructLoaded = true
-            let saved = (UserDefaults.standard.array(forKey: selfDestructUdKey) as? [Int32]) ?? []
-            _selfDestructingMessageIds.formUnion(saved)
-            _selfDestructChannelKeys.formUnion((UserDefaults.standard.array(forKey: selfDestructChannelUdKey) as? [String]) ?? [])
-            _timedMediaIds.formUnion((UserDefaults.standard.array(forKey: timedMediaUdKey) as? [Int32]) ?? [])
-            _voiceMediaIds.formUnion((UserDefaults.standard.array(forKey: voiceMediaUdKey) as? [Int32]) ?? [])
-            _voiceChannelKeys.formUnion((UserDefaults.standard.array(forKey: voiceChannelUdKey) as? [String]) ?? [])
+            let defaults = UserDefaults.standard
+            mergeLoadedInt32((defaults.array(forKey: selfDestructUdKey) as? [Int32]) ?? [], into: &_selfDestructingMessageIds, order: &_selfDestructOrder, limit: 1000)
+            mergeLoadedStrings((defaults.array(forKey: selfDestructChannelUdKey) as? [String]) ?? [], into: &_selfDestructChannelKeys, order: &_selfDestructChannelOrder, limit: 1000)
+            mergeLoadedInt32((defaults.array(forKey: timedMediaUdKey) as? [Int32]) ?? [], into: &_timedMediaIds, order: &_timedMediaOrder, limit: 1000)
+            mergeLoadedInt32((defaults.array(forKey: voiceMediaUdKey) as? [Int32]) ?? [], into: &_voiceMediaIds, order: &_voiceMediaOrder, limit: 2000)
+            mergeLoadedStrings((defaults.array(forKey: voiceChannelUdKey) as? [String]) ?? [], into: &_voiceChannelKeys, order: &_voiceChannelOrder, limit: 2000)
         }
     }
 
@@ -1044,7 +1064,7 @@ class TLParser: NSObject {
         let historyKey = "msg:\(key)"
         // "u12:34" → the pre-scope entry "34".
         let legacy = (key as String).hasPrefix("c") ? nil : (key as String).split(separator: ":").last.map { "msg:\($0)" }
-        return editHistoryQueue.sync {
+        return timedSync("editHistory", on: editHistoryQueue) {
             let history = cachedEditHistory()
             return (history[historyKey] ?? legacy.flatMap { history[$0] } ?? []) as NSArray
         }
@@ -1175,8 +1195,8 @@ class TLParser: NSObject {
             let snapshots = _textSnapshotsCache
             let history = _editHistoryCache
             DispatchQueue.global(qos: .utility).async {
-                if let snapshots = snapshots { UserDefaults.standard.set(snapshots, forKey: textSnapshotsUdKey) }
-                if let history = history { UserDefaults.standard.set(history, forKey: editHistoryUdKey) }
+                if let snapshots = snapshots { udSetTimed(snapshots, forKey: textSnapshotsUdKey, count: snapshots.count) }
+                if let history = history { udSetTimed(history, forKey: editHistoryUdKey, count: history.count) }
             }
         }
     }
@@ -1188,13 +1208,19 @@ class TLParser: NSObject {
         editHistoryQueue.sync {
             guard editPersistScheduled else { return }
             editPersistScheduled = false
-            if let snapshots = _textSnapshotsCache { UserDefaults.standard.set(snapshots, forKey: textSnapshotsUdKey) }
-            if let history = _editHistoryCache { UserDefaults.standard.set(history, forKey: editHistoryUdKey) }
+            if let snapshots = _textSnapshotsCache { udSetTimed(snapshots, forKey: textSnapshotsUdKey, count: snapshots.count) }
+            if let history = _editHistoryCache { udSetTimed(history, forKey: editHistoryUdKey, count: history.count) }
         }
         deletedQueue.sync(flags: .barrier) {
             guard deletedPersistScheduled else { return }
             deletedPersistScheduled = false
             writeDeleted(ids: _deletedOrder, channelKeys: _deletedChannelOrder, peers: _deletedPeers)
+        }
+        selfDestructQueue.sync(flags: .barrier) {
+            guard selfDestructPersistScheduled else { return }
+            selfDestructPersistScheduled = false
+            let batch = takeSelfDestructDirtyBatchLocked()
+            writeSelfDestructBatch(batch)
         }
     }
 
@@ -1223,7 +1249,7 @@ class TLParser: NSObject {
 
     @objc static func editHistoryForMessageId(_ msgId: NSNumber) -> NSArray {
         let key = editHistoryKey(msgId.int32Value, scope: "")
-        return editHistoryQueue.sync {
+        return timedSync("editHistory", on: editHistoryQueue) {
             return (cachedEditHistory()[key] ?? []) as NSArray
         }
     }
@@ -1231,20 +1257,20 @@ class TLParser: NSObject {
     private static func hasEditHistory(_ id: Int32, scope: String) -> Bool {
         let key = editHistoryKey(id, scope: scope)
         let legacy = legacyEditKey(id, scope: scope)
-        return editHistoryQueue.sync {
+        return timedSync("editHistory", on: editHistoryQueue) {
             let history = cachedEditHistory()
             return !(history[key] ?? legacy.flatMap { history[$0] } ?? []).isEmpty
         }
     }
 
     private static var editedIds: Set<Int32> {
-        editedQueue.sync {
+        timedSync("edited", on: editedQueue) {
             return _editedIds
         }
     }
 
     private static var editedMediaKeys: Set<String> {
-        editedQueue.sync {
+        timedSync("edited", on: editedQueue) {
             return _editedMediaKeys
         }
     }
@@ -1371,12 +1397,14 @@ class TLParser: NSObject {
     private static let selfDestructQueue = DispatchQueue(label: "com.lead.selfDestructIds",
                                                           attributes: .concurrent)
     private static var _selfDestructingMessageIds = Set<Int32>()
+    private static var _selfDestructOrder: [Int32] = []
     private static let selfDestructUdKey = "LeadSelfDestructMsgIds"
     private static var _selfDestructLoaded = false
 
     // Channel ids repeat from channel to channel and overlap private ones, so they're
     // kept per channel: one bare set labeled ordinary messages "disappearing".
     private static var _selfDestructChannelKeys = Set<String>()
+    private static var _selfDestructChannelOrder: [String] = []
     private static let selfDestructChannelUdKey = "LeadSelfDestructChannelKeys"
 
     // Outside channels, the ids of view-once / timed media only. Opening one sends
@@ -1386,21 +1414,179 @@ class TLParser: NSObject {
     // kept reactions and mentions unread on the server, since they're marked read with
     // the same call.
     private static var _timedMediaIds = Set<Int32>()
+    private static var _timedMediaOrder: [Int32] = []
     private static let timedMediaUdKey = "LeadTimedMediaMsgIds"
 
     // Incoming voice and round-video messages: "Keep voice unread" holds
     // readMessageContents only for these so reactions and mentions are still marked seen.
     private static var _voiceMediaIds = Set<Int32>()
+    private static var _voiceMediaOrder: [Int32] = []
     private static let voiceMediaUdKey = "LeadVoiceMediaMsgIds"
     private static var _voiceChannelKeys = Set<String>()
+    private static var _voiceChannelOrder: [String] = []
     private static let voiceChannelUdKey = "LeadVoiceChannelMsgKeys"
 
+    private static var _selfDestructDirty = false
+    private static var _selfDestructChannelDirty = false
+    private static var _timedMediaDirty = false
+    private static var _voiceMediaDirty = false
+    private static var _voiceChannelDirty = false
+    private static var selfDestructPersistScheduled = false
+
+    private struct SelfDestructPersistBatch {
+        let selfDestructIds: [Int32]?
+        let selfDestructChannelKeys: [String]?
+        let timedMediaIds: [Int32]?
+        let voiceMediaIds: [Int32]?
+        let voiceChannelKeys: [String]?
+    }
+
+    private static func mergeLoadedInt32(_ saved: [Int32], into set: inout Set<Int32>, order: inout [Int32], limit: Int) {
+        let existing = order
+        var seen = Set<Int32>()
+        var merged: [Int32] = []
+        merged.reserveCapacity(min(limit, saved.count + existing.count))
+        for id in saved where seen.insert(id).inserted { merged.append(id) }
+        for id in existing where seen.insert(id).inserted { merged.append(id) }
+        if merged.count > limit {
+            merged.removeFirst(merged.count - limit)
+        }
+        order = merged
+        set = Set(merged)
+    }
+
+    private static func mergeLoadedStrings(_ saved: [String], into set: inout Set<String>, order: inout [String], limit: Int) {
+        let existing = order
+        var seen = Set<String>()
+        var merged: [String] = []
+        merged.reserveCapacity(min(limit, saved.count + existing.count))
+        for key in saved where seen.insert(key).inserted { merged.append(key) }
+        for key in existing where seen.insert(key).inserted { merged.append(key) }
+        if merged.count > limit {
+            merged.removeFirst(merged.count - limit)
+        }
+        order = merged
+        set = Set(merged)
+    }
+
+    // Must be called on selfDestructQueue inside a barrier.
+    private static func insertSelfDestructLocked(_ id: Int32, channelId: Int64?) -> Bool {
+        guard id != 0 else { return false }
+        if let channelId = channelId {
+            let key = channelKey(channelId, id)
+            guard _selfDestructChannelKeys.insert(key).inserted else { return false }
+            _selfDestructChannelOrder.append(key)
+            if _selfDestructChannelOrder.count > 1000 {
+                for old in _selfDestructChannelOrder.prefix(_selfDestructChannelOrder.count - 1000) {
+                    _selfDestructChannelKeys.remove(old)
+                }
+                _selfDestructChannelOrder.removeFirst(_selfDestructChannelOrder.count - 1000)
+            }
+            _selfDestructChannelDirty = true
+            return true
+        }
+        guard _selfDestructingMessageIds.insert(id).inserted else { return false }
+        _selfDestructOrder.append(id)
+        if _selfDestructOrder.count > 1000 {
+            for old in _selfDestructOrder.prefix(_selfDestructOrder.count - 1000) {
+                _selfDestructingMessageIds.remove(old)
+            }
+            _selfDestructOrder.removeFirst(_selfDestructOrder.count - 1000)
+        }
+        _selfDestructDirty = true
+        return true
+    }
+
+    // Must be called on selfDestructQueue inside a barrier.
+    private static func insertTimedMediaLocked(_ id: Int32) -> Bool {
+        guard id != 0 else { return false }
+        guard _timedMediaIds.insert(id).inserted else { return false }
+        _timedMediaOrder.append(id)
+        if _timedMediaOrder.count > 1000 {
+            for old in _timedMediaOrder.prefix(_timedMediaOrder.count - 1000) {
+                _timedMediaIds.remove(old)
+            }
+            _timedMediaOrder.removeFirst(_timedMediaOrder.count - 1000)
+        }
+        _timedMediaDirty = true
+        return true
+    }
+
+    // Must be called on selfDestructQueue inside a barrier.
+    private static func insertVoiceMediaLocked(_ id: Int32, channelId: Int64?) -> Bool {
+        guard id != 0 else { return false }
+        if let channelId = channelId {
+            let key = channelKey(channelId, id)
+            guard _voiceChannelKeys.insert(key).inserted else { return false }
+            _voiceChannelOrder.append(key)
+            if _voiceChannelOrder.count > 2000 {
+                for old in _voiceChannelOrder.prefix(_voiceChannelOrder.count - 2000) {
+                    _voiceChannelKeys.remove(old)
+                }
+                _voiceChannelOrder.removeFirst(_voiceChannelOrder.count - 2000)
+            }
+            _voiceChannelDirty = true
+            return true
+        }
+        guard _voiceMediaIds.insert(id).inserted else { return false }
+        _voiceMediaOrder.append(id)
+        if _voiceMediaOrder.count > 2000 {
+            for old in _voiceMediaOrder.prefix(_voiceMediaOrder.count - 2000) {
+                _voiceMediaIds.remove(old)
+            }
+            _voiceMediaOrder.removeFirst(_voiceMediaOrder.count - 2000)
+        }
+        _voiceMediaDirty = true
+        return true
+    }
+
+    // Must be called on selfDestructQueue inside a barrier.
+    private static func takeSelfDestructDirtyBatchLocked() -> SelfDestructPersistBatch {
+        let batch = SelfDestructPersistBatch(
+            selfDestructIds: _selfDestructDirty ? _selfDestructOrder : nil,
+            selfDestructChannelKeys: _selfDestructChannelDirty ? _selfDestructChannelOrder : nil,
+            timedMediaIds: _timedMediaDirty ? _timedMediaOrder : nil,
+            voiceMediaIds: _voiceMediaDirty ? _voiceMediaOrder : nil,
+            voiceChannelKeys: _voiceChannelDirty ? _voiceChannelOrder : nil
+        )
+        _selfDestructDirty = false
+        _selfDestructChannelDirty = false
+        _timedMediaDirty = false
+        _voiceMediaDirty = false
+        _voiceChannelDirty = false
+        return batch
+    }
+
+    private static func writeSelfDestructBatch(_ batch: SelfDestructPersistBatch) {
+        if let arr = batch.selfDestructIds { udSetTimed(arr, forKey: selfDestructUdKey, count: arr.count, alwaysLog: true) }
+        if let arr = batch.selfDestructChannelKeys { udSetTimed(arr, forKey: selfDestructChannelUdKey, count: arr.count, alwaysLog: true) }
+        if let arr = batch.timedMediaIds { udSetTimed(arr, forKey: timedMediaUdKey, count: arr.count, alwaysLog: true) }
+        if let arr = batch.voiceMediaIds { udSetTimed(arr, forKey: voiceMediaUdKey, count: arr.count, alwaysLog: true) }
+        if let arr = batch.voiceChannelKeys { udSetTimed(arr, forKey: voiceChannelUdKey, count: arr.count, alwaysLog: true) }
+    }
+
+    // Called on selfDestructQueue, inside a barrier. Batches disk writes so opening
+    // a chat with many voice/round/timed messages doesn't hold up layout reads.
+    private static func scheduleSelfDestructPersist() {
+        _ = flushOnBackground
+        guard !selfDestructPersistScheduled else { return }
+        selfDestructPersistScheduled = true
+        selfDestructQueue.asyncAfter(deadline: .now() + 2, flags: .barrier) {
+            guard selfDestructPersistScheduled else { return }
+            selfDestructPersistScheduled = false
+            let batch = takeSelfDestructDirtyBatchLocked()
+            DispatchQueue.global(qos: .utility).async {
+                writeSelfDestructBatch(batch)
+            }
+        }
+    }
+
     private static var selfDestructingMessageIds: Set<Int32> {
-        selfDestructQueue.sync { _selfDestructingMessageIds }
+        timedSync("selfDestruct", on: selfDestructQueue) { _selfDestructingMessageIds }
     }
 
     private static func isSelfDestructing(id: Int32, channelId: Int64?) -> Bool {
-        return selfDestructQueue.sync {
+        return timedSync("selfDestruct", on: selfDestructQueue) {
             if let channelId = channelId { return _selfDestructChannelKeys.contains(channelKey(channelId, id)) }
             return _selfDestructingMessageIds.contains(id)
         }
@@ -1414,85 +1600,63 @@ class TLParser: NSObject {
     private static func addSelfDestructId(_ id: Int32, channelId: Int64? = nil) {
         guard id != 0 else { return }
         if isExtension {
-            bridgeHandoff(channelId.map { "t \(id) \($0)" } ?? "t \(id)")
             selfDestructQueue.async(flags: .barrier) {
+                let inserted: Bool
                 if let channelId = channelId {
-                    _selfDestructChannelKeys.insert(channelKey(channelId, id))
+                    inserted = _selfDestructChannelKeys.insert(channelKey(channelId, id)).inserted
                 } else {
-                    _selfDestructingMessageIds.insert(id)
+                    inserted = _selfDestructingMessageIds.insert(id).inserted
+                }
+                if inserted {
+                    bridgeHandoff(channelId.map { "t \(id) \($0)" } ?? "t \(id)")
                 }
             }
             return
         }
-        if let channelId = channelId {
-            let key = channelKey(channelId, id)
-            selfDestructQueue.async(flags: .barrier) {
-                guard _selfDestructChannelKeys.insert(key).inserted else { return }
-                var saved = (UserDefaults.standard.array(forKey: selfDestructChannelUdKey) as? [String]) ?? []
-                saved.append(key)
-                if saved.count > 1000 { saved.removeFirst(saved.count - 1000) }
-                UserDefaults.standard.set(saved, forKey: selfDestructChannelUdKey)
-            }
-            return
-        }
         selfDestructQueue.async(flags: .barrier) {
-            _selfDestructingMessageIds.insert(id)
-            var saved = (UserDefaults.standard.array(forKey: selfDestructUdKey) as? [Int32]) ?? []
-            if !saved.contains(id) {
-                saved.append(id)
-                if saved.count > 1000 { saved.removeFirst(saved.count - 1000) }
-                UserDefaults.standard.set(saved, forKey: selfDestructUdKey)
+            if insertSelfDestructLocked(id, channelId: channelId) {
+                scheduleSelfDestructPersist()
             }
         }
     }
 
     @objc static func isMessageSelfDestructing(_ msgId: NSNumber) -> Bool {
-        return selfDestructingMessageIds.contains(msgId.int32Value)
+        return timedSync("selfDestruct", on: selfDestructQueue) { _selfDestructingMessageIds.contains(msgId.int32Value) }
     }
 
     @objc static func isTimedMediaMessage(_ msgId: NSNumber) -> Bool {
-        return selfDestructQueue.sync { _timedMediaIds.contains(msgId.int32Value) }
+        return timedSync("selfDestruct", on: selfDestructQueue) { _timedMediaIds.contains(msgId.int32Value) }
     }
 
     @objc static func isVoiceMediaMessage(_ msgId: NSNumber) -> Bool {
-        return selfDestructQueue.sync { _voiceMediaIds.contains(msgId.int32Value) }
+        return timedSync("selfDestruct", on: selfDestructQueue) { _voiceMediaIds.contains(msgId.int32Value) }
     }
 
     @objc(isVoiceMediaMessage:channelId:)
     static func isVoiceMediaMessage(_ msgId: NSNumber, channelId: Int64) -> Bool {
-        return selfDestructQueue.sync { _voiceChannelKeys.contains(channelKey(channelId, msgId.int32Value)) }
+        return timedSync("selfDestruct", on: selfDestructQueue) { _voiceChannelKeys.contains(channelKey(channelId, msgId.int32Value)) }
     }
 
     private static func addVoiceMediaId(_ id: Int32, channelId: Int64? = nil) {
         guard id != 0 else { return }
         if isExtension {
-            bridgeHandoff(channelId.map { "v \(id) \($0)" } ?? "v \(id)")
             selfDestructQueue.async(flags: .barrier) {
+                let inserted: Bool
                 if let channelId = channelId {
-                    _voiceChannelKeys.insert(channelKey(channelId, id))
+                    inserted = _voiceChannelKeys.insert(channelKey(channelId, id)).inserted
                 } else {
-                    _voiceMediaIds.insert(id)
+                    inserted = _voiceMediaIds.insert(id).inserted
+                }
+                if inserted {
+                    bridgeHandoff(channelId.map { "v \(id) \($0)" } ?? "v \(id)")
                 }
             }
             return
         }
-        if let channelId = channelId {
-            let key = channelKey(channelId, id)
-            selfDestructQueue.async(flags: .barrier) {
-                guard _voiceChannelKeys.insert(key).inserted else { return }
-                var saved = (UserDefaults.standard.array(forKey: voiceChannelUdKey) as? [String]) ?? []
-                saved.append(key)
-                if saved.count > 2000 { saved.removeFirst(saved.count - 2000) }
-                UserDefaults.standard.set(saved, forKey: voiceChannelUdKey)
-            }
-            return
-        }
         selfDestructQueue.async(flags: .barrier) {
-            guard _voiceMediaIds.insert(id).inserted else { return }
-            var saved = (UserDefaults.standard.array(forKey: voiceMediaUdKey) as? [Int32]) ?? []
-            saved.append(id)
-            if saved.count > 2000 { saved.removeFirst(saved.count - 2000) }
-            UserDefaults.standard.set(saved, forKey: voiceMediaUdKey)
+            if insertVoiceMediaLocked(id, channelId: channelId) {
+                scheduleSelfDestructPersist()
+            }
         }
     }
 
@@ -1521,16 +1685,17 @@ class TLParser: NSObject {
     private static func addTimedMediaId(_ id: Int32) {
         guard id != 0 else { return }
         if isExtension {
-            bridgeHandoff("m \(id)")
-            selfDestructQueue.async(flags: .barrier) { _timedMediaIds.insert(id) }
+            selfDestructQueue.async(flags: .barrier) {
+                if _timedMediaIds.insert(id).inserted {
+                    bridgeHandoff("m \(id)")
+                }
+            }
             return
         }
         selfDestructQueue.async(flags: .barrier) {
-            guard _timedMediaIds.insert(id).inserted else { return }
-            var saved = (UserDefaults.standard.array(forKey: timedMediaUdKey) as? [Int32]) ?? []
-            saved.append(id)
-            if saved.count > 1000 { saved.removeFirst(saved.count - 1000) }
-            UserDefaults.standard.set(saved, forKey: timedMediaUdKey)
+            if insertTimedMediaLocked(id) {
+                scheduleSelfDestructPersist()
+            }
         }
     }
 
@@ -1796,9 +1961,11 @@ class TLParser: NSObject {
         var changed = false
 
         let channelId = channelId(of: data.peerId)
-        // Track incoming (non-out: flags.1 == 0) voice & round-video messages so
-        // "Keep voice unread" only blocks their readMessageContents, not reactions/mentions.
-        if let media = data.media, data.flags & Int32(1 << 1) == 0, mediaIsVoiceOrRound(media) {
+        // Track incoming (non-out: flags.1 == 0) voice & round-video messages only when
+        // Ghost Mode + "Keep voice unread" are enabled, so readMessageContents holds only
+        // those messages without overhead when the option is off.
+        let keepVoiceUnread = defaults.bool(forKey: "LeadGhostModeEnabled") && defaults.bool(forKey: "LeadGhostKeepVoiceUnread")
+        if keepVoiceUnread, let media = data.media, data.flags & Int32(1 << 1) == 0, mediaIsVoiceOrRound(media) {
             addVoiceMediaId(data.id, channelId: channelId)
         }
         let stripAutoDelete = shouldStripAutoDelete(ttlPeriod: data.ttlPeriod, flags: data.flags)
@@ -2720,7 +2887,7 @@ extension TLParser {
     static func antiRevokeKeeps(_ id: Int32, channelId: Int64) -> Bool {
         let kinds: [String]
         if isLogging {
-            kinds = logQueue.sync { () -> [String] in
+            kinds = timedSync("log", on: logQueue) { () -> [String] in
                 loadRecentIfNeeded()
                 return possibleChatKinds(tag: channelId != 0 ? "c\(channelId)" : globalIdPeers[id], inChannel: channelId != 0)
             }
@@ -2734,7 +2901,7 @@ extension TLParser {
     @objc(chatKindForPeer:)
     static func chatKind(forPeer tag: String) -> String? {
         guard isLogging else { return nil }
-        return logQueue.sync { () -> String? in
+        return timedSync("log", on: logQueue) { () -> String? in
             loadRecentIfNeeded()
             let kinds = possibleChatKinds(tag: tag, inChannel: tag.hasPrefix("c"))
             return kinds.count == 1 ? kinds[0] : nil
@@ -2746,7 +2913,7 @@ extension TLParser {
     @objc(peerTagForGlobalId:)
     static func peerTag(forGlobalId id: Int32) -> String? {
         guard isLogging, id != 0 else { return nil }
-        return logQueue.sync { () -> String? in
+        return timedSync("log", on: logQueue) { () -> String? in
             loadRecentIfNeeded()
             return globalIdPeers[id]
         }
@@ -3375,6 +3542,20 @@ extension TLParser {
         }
     }
 
+    private static var lastHandoffLinesCount: Int = 0
+    private static let handoffStatsLock = NSLock()
+
+    @objc static func perfCountersSummary() -> String {
+        let (vIds, vKeys, tIds, sdIds) = selfDestructQueue.sync {
+            (_voiceMediaIds.count, _voiceChannelKeys.count, _timedMediaIds.count, _selfDestructingMessageIds.count)
+        }
+        let dIds = deletedQueue.sync { _deletedIds.count + _deletedChannelKeys.count }
+        handoffStatsLock.lock()
+        let handoff = lastHandoffLinesCount
+        handoffStatsLock.unlock()
+        return "handoff=\(handoff) voiceIds=\(vIds) voiceKeys=\(vKeys) timedIds=\(tIds) sdIds=\(sdIds) delIds=\(dIds)"
+    }
+
     /// In the app: takes in what the extension saw since the last time.
     @objc static func bridgeTakeHandoff() {
         guard let path = bridgeFile("handoff.txt") else { return }
@@ -3386,7 +3567,12 @@ extension TLParser {
                   let text = try? String(contentsOfFile: taken, encoding: .utf8) else { return }
             try? fm.removeItem(atPath: taken)
             var deleted: [NSNumber] = []
+            var sdBatch: [(Int32, Int64?)] = []
+            var timedBatch: [Int32] = []
+            var voiceBatch: [(Int32, Int64?)] = []
+            var lineCount = 0
             for line in text.split(separator: "\n") {
+                lineCount += 1
                 let parts = line.split(separator: " ")
                 guard parts.count >= 2, let id = Int32(parts[1]) else { continue }
                 let channelId = parts.count > 2 ? Int64(parts[2]) : nil
@@ -3394,11 +3580,34 @@ extension TLParser {
                     if let channelId = channelId { addDeletedId(id, channelId: channelId) } else { addDeletedId(id) }
                     deleted.append(NSNumber(value: id))
                 } else if parts[0] == "t" {
-                    addSelfDestructId(id, channelId: channelId)
+                    sdBatch.append((id, channelId))
                 } else if parts[0] == "m" {
-                    addTimedMediaId(id)
+                    timedBatch.append(id)
                 } else if parts[0] == "v" {
-                    addVoiceMediaId(id, channelId: channelId)
+                    voiceBatch.append((id, channelId))
+                }
+            }
+            handoffStatsLock.lock()
+            lastHandoffLinesCount += lineCount
+            handoffStatsLock.unlock()
+            if lineCount > 0 {
+                LeadPerfLog("handoff lines=\(lineCount) d=\(deleted.count) t=\(sdBatch.count) m=\(timedBatch.count) v=\(voiceBatch.count)")
+            }
+            if !sdBatch.isEmpty || !timedBatch.isEmpty || !voiceBatch.isEmpty {
+                selfDestructQueue.async(flags: .barrier) {
+                    var anyInserted = false
+                    for (id, channelId) in sdBatch {
+                        if insertSelfDestructLocked(id, channelId: channelId) { anyInserted = true }
+                    }
+                    for id in timedBatch {
+                        if insertTimedMediaLocked(id) { anyInserted = true }
+                    }
+                    for (id, channelId) in voiceBatch {
+                        if insertVoiceMediaLocked(id, channelId: channelId) { anyInserted = true }
+                    }
+                    if anyInserted {
+                        scheduleSelfDestructPersist()
+                    }
                 }
             }
             guard !deleted.isEmpty else { return }

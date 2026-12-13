@@ -48,6 +48,7 @@ typedef NS_ENUM(NSInteger, LeadRowStyle) {
 extern "C" {
 #endif
 LeadPage *LeadGhostPage(void);
+LeadPage *LeadBugMarkPage(void);
 // Every page reachable from the home screen's Features section, in order.
 NSArray<LeadPage *> *LeadFeaturePages(void);
 NSArray<NSString *> *LeadGhostFeatureKeys(void);
