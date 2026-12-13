@@ -18,7 +18,20 @@ static id sWindowObserver = nil;
 static atomic_int sCachedMarkCount = -1;
 static atomic_ulong sMarksEpoch = 0;
 
-@class LeadBugMarkWindow;
+@interface LeadBugMarkButton : UIView
+@property (nonatomic) NSInteger side;
+@property (nonatomic) CGFloat share;
+@property (nonatomic, readonly) BOOL dragging;
+- (void)settleOn:(NSInteger)side height:(CGFloat)share animated:(BOOL)animated;
+@end
+
+@interface LeadBugMarkWindow : UIWindow
+@property (nonatomic, strong, readonly) LeadBugMarkButton *button;
+@end
+
+@interface LeadBugMarkRoot : UIViewController
+@end
+
 static LeadBugMarkWindow *sMarkWindow = nil;
 static __weak UIView *sToastBadge = nil;
 
@@ -538,20 +551,6 @@ static void makeMark(UIWindowScene *scene) {
 }
 
 #pragma mark - Floating button & window
-
-@interface LeadBugMarkButton : UIView
-@property (nonatomic) NSInteger side;
-@property (nonatomic) CGFloat share;
-@property (nonatomic, readonly) BOOL dragging;
-- (void)settleOn:(NSInteger)side height:(CGFloat)share animated:(BOOL)animated;
-@end
-
-@interface LeadBugMarkWindow : UIWindow
-@property (nonatomic, strong, readonly) LeadBugMarkButton *button;
-@end
-
-@interface LeadBugMarkRoot : UIViewController
-@end
 
 @implementation LeadBugMarkButton {
   UIImageView *_icon;
