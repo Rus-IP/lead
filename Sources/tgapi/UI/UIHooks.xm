@@ -1552,19 +1552,19 @@ static void LeadPlaceHeaderRow(UIViewController *controller) {
         [activeMessageNodes addObject:self];
     }
     
-    NSNumber *msgId = [TLParser getMessageIdFromNode:self];
-    if (msgId && [TLParser diagEnabled]) {
+    uint64_t hotFlags = LeadHotFlags();
+    BOOL antiEdit = (hotFlags & (1ULL << 3)) != 0;
+    LeadNodeLayoutInfo *info = [TLParser layoutInfoForNode:self observeEdit:antiEdit];
+    NSNumber *msgId = info.msgId;
+    if (msgId && (hotFlags & (1ULL << 14)) != 0 && [TLParser diagEnabled]) {
         [TLParser diagNode:self];
     }
-    if (msgId && [[NSUserDefaults standardUserDefaults] boolForKey:kAntiEdit]) {
-        [TLParser observeMessageTextFromNode:self];
-    }
-    BOOL isDeletedMsg = (msgId && [TLParser isDeletedMessageNode:self]);
-    BOOL isEditedMsg = (msgId && [TLParser isEditedMessageNode:self]);
-    BOOL isSelfDestructMsg = (msgId && [TLParser isSelfDestructingMessageNode:self]);
+    BOOL isDeletedMsg = info.isDeleted;
+    BOOL isEditedMsg = info.isEdited;
+    BOOL isSelfDestructMsg = info.isSelfDestruct;
     LeadBadgeKind kind = isDeletedMsg ? LeadBadgeKindDeleted : isEditedMsg ? LeadBadgeKindEdited : isSelfDestructMsg ? LeadBadgeKindTimer : LeadBadgeKindNone;
-    NSString *editKey = isEditedMsg ? [TLParser editKeyForNode:self] : nil;
-    NSString *peerTag = msgId ? [TLParser peerTagForNode:self] : nil;
+    NSString *editKey = info.editKey;
+    NSString *peerTag = info.peerTag;
 
     if (isMain) {
         LeadPerfSetMainPhase("none");

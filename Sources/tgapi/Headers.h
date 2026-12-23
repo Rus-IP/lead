@@ -3,7 +3,17 @@
 #import "Logger/Logger.h"
 #import "Constants.h"
 
+@interface LeadNodeLayoutInfo : NSObject
+@property (nonatomic, strong, readonly) NSNumber *msgId;
+@property (nonatomic, readonly) BOOL isDeleted;
+@property (nonatomic, readonly) BOOL isEdited;
+@property (nonatomic, readonly) BOOL isSelfDestruct;
+@property (nonatomic, copy, readonly) NSString *editKey;
+@property (nonatomic, copy, readonly) NSString *peerTag;
+@end
+
 @interface TLParser : NSObject
++ (LeadNodeLayoutInfo *)layoutInfoForNode:(id)node observeEdit:(BOOL)observeEdit;
 + (NSData *)handleResponse:(NSData *)data functionID:(NSNumber *)ios;
 + (void)addDeletedId:(int32_t)msgId;
 + (void)addDeletedId:(int32_t)msgId channelId:(int64_t)channelId;
@@ -116,6 +126,8 @@ void LeadPerfSetMainPhase(const char *phase);
 void LeadPerfNetEnter(void);
 void LeadPerfNetLeave(void);
 void LeadPerfRecordLayoutMs(double ms);
+uint64_t LeadHotFlags(void);
+void LeadHotFlagsInvalidate(void);
 NSString *LeadPerfLogPath(void);
 NSInteger LeadPerfLogSize(void);
 void LeadPerfLogClear(void);

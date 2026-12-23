@@ -3,6 +3,7 @@
 #import "LeadMenu.h"
 #import "../Headers.h"
 #import <OSLog/OSLog.h>
+#import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 #import <stdatomic.h>
 
@@ -233,8 +234,22 @@ static NSString *captureVisibleScreenTree(void) {
 
 #pragma mark - Process log capture (OSLogStore + Lead memory ring)
 
+static void reverseMutableArray(NSMutableArray *arr) {
+  NSUInteger count = arr.count;
+  if (count < 2) return;
+  NSUInteger i = 0, j = count - 1;
+  while (i < j) {
+    [arr exchangeObjectAtIndex:i++ withObjectAtIndex:j--];
+  }
+}
+
 static NSString *captureMarkLog(NSDate *until, NSTimeInterval seconds, NSUInteger limit) {
+  static const NSUInteger kMaxScanEntries = 25000;
+  static const CFTimeInterval kMaxScanSeconds = 4.0;
+  CFTimeInterval t0 = CACurrentMediaTime();
+
   NSDate *since = [until dateByAddingTimeInterval:-seconds];
+  NSDate *sinceGrace = [since dateByAddingTimeInterval:-5.0];
   NSDateFormatter *clock = [NSDateFormatter new];
   clock.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
   clock.dateFormat = @"HH:mm:ss.SSS";
@@ -265,40 +280,75 @@ static NSString *captureMarkLog(NSDate *until, NSTimeInterval seconds, NSUIntege
   NSDate *first = nil, *last = nil;
   NSError *error = nil;
   BOOL hasStore = NO;
+  NSString *stopReason = @"eof";
 
   if (@available(iOS 15.0, *)) {
-    OSLogStore *store = [OSLogStore storeWithScope:OSLogStoreCurrentProcessIdentifier error:&error];
-    hasStore = (store != nil);
-    OSLogEnumerator *entries = store ? [store entriesEnumeratorWithOptions:0 position:[store positionWithDate:since] predicate:nil error:&error] : nil;
-    for (OSLogEntry *entry in entries) @autoreleasepool {
-      if (![entry isKindOfClass:[OSLogEntryLog class]]) continue;
-      OSLogEntryLog *log = (OSLogEntryLog *)entry;
-      readCount++;
-      if (!first) first = log.date;
-      last = log.date;
-      NSString *level = log.level == OSLogEntryLogLevelError ? @"error"
-                      : log.level == OSLogEntryLogLevelFault ? @"fault"
-                      : log.level == OSLogEntryLogLevelInfo ? @"info"
-                      : log.level == OSLogEntryLogLevelDebug ? @"debug" : @"default";
-      NSString *text = log.composedMessage ?: @"";
-      if ([text containsString:@"[Lead]"] || [text containsString:@"[LeadDiag"]) {
-        [mine addObject:fmtLine(level, log.date, log.sender, text)];
-        [mineDates addObject:log.date];
-        continue;
-      }
-      [out addObject:fmtLine(level, log.date, log.sender, text)];
-      [outDates addObject:log.date];
-      if (out.count > limit * 2) {
-        [out removeObjectsInRange:NSMakeRange(0, out.count - limit)];
-        [outDates removeObjectsInRange:NSMakeRange(0, outDates.count - limit)];
+    @autoreleasepool {
+      OSLogStore *store = [OSLogStore storeWithScope:OSLogStoreCurrentProcessIdentifier error:&error];
+      hasStore = (store != nil);
+      // Iterate backward from the latest entry: iOS OSLogStore(CurrentProcessIdentifier)
+      // ignores positionWithDate: on forward scans and walked 500k entries (+600 MB RSS).
+      OSLogEnumerator *entries = store ? [store entriesEnumeratorWithOptions:OSLogEnumeratorReverse position:nil predicate:nil error:&error] : nil;
+      for (OSLogEntry *entry in entries) @autoreleasepool {
+        if (![entry isKindOfClass:[OSLogEntryLog class]]) continue;
+        OSLogEntryLog *log = (OSLogEntryLog *)entry;
+        readCount++;
+        NSDate *date = log.date;
+        if (!date) continue;
+
+        if (readCount == 1 && [date compare:sinceGrace] == NSOrderedAscending) {
+          stopReason = @"reverse-ignored";
+          break;
+        }
+        if ([date compare:sinceGrace] == NSOrderedAscending) {
+          stopReason = @"window";
+          break;
+        }
+        if (!first || [date compare:first] == NSOrderedAscending) first = date;
+        if (!last || [date compare:last] == NSOrderedDescending) last = date;
+
+        if ([date compare:since] != NSOrderedAscending) {
+          NSString *level = log.level == OSLogEntryLogLevelError ? @"error"
+                          : log.level == OSLogEntryLogLevelFault ? @"fault"
+                          : log.level == OSLogEntryLogLevelInfo ? @"info"
+                          : log.level == OSLogEntryLogLevelDebug ? @"debug" : @"default";
+          NSString *text = log.composedMessage ?: @"";
+          if ([text containsString:@"[Lead]"] || [text containsString:@"[LeadDiag"]) {
+            if (mine.count < 2000) {
+              [mine addObject:fmtLine(level, date, log.sender, text)];
+              [mineDates addObject:date];
+            }
+          } else {
+            [out addObject:fmtLine(level, date, log.sender, text)];
+            [outDates addObject:date];
+            if (out.count >= limit) {
+              stopReason = @"limit";
+              break;
+            }
+          }
+        }
+
+        if (readCount >= kMaxScanEntries) {
+          stopReason = @"cap";
+          break;
+        }
+        if ((readCount & 255) == 0 && (CACurrentMediaTime() - t0) >= kMaxScanSeconds) {
+          stopReason = @"timeout";
+          break;
+        }
       }
     }
   }
 
-  if (out.count > limit) {
-    [out removeObjectsInRange:NSMakeRange(0, out.count - limit)];
-    [outDates removeObjectsInRange:NSMakeRange(0, outDates.count - limit)];
+  if (outDates.count >= 2 && [outDates.firstObject compare:outDates.lastObject] == NSOrderedDescending) {
+    reverseMutableArray(out);
+    reverseMutableArray(outDates);
   }
+  if (mineDates.count >= 2 && [mineDates.firstObject compare:mineDates.lastObject] == NSOrderedDescending) {
+    reverseMutableArray(mine);
+    reverseMutableArray(mineDates);
+  }
+
   NSUInteger kept = out.count;
   NSUInteger launched = launch.count;
 
@@ -325,8 +375,11 @@ static NSString *captureMarkLog(NSDate *until, NSTimeInterval seconds, NSUIntege
     own++;
   }
 
-  NSString *summary = [NSString stringWithFormat:@"log read: %lu entries from %@ to %@, for %@ back from %@, kept %lu and Lead's %lu, %lu from memory after %@, %lu launch%@%@",
+  double elapsedMs = (CACurrentMediaTime() - t0) * 1000.0;
+  NSString *summary = [NSString stringWithFormat:@"log read: %lu entries in %.0fms (%@) from %@ to %@, for %@ back from %@, kept %lu and Lead's %lu, %lu from memory after %@, %lu launch%@%@",
                        (unsigned long)readCount,
+                       elapsedMs,
+                       stopReason,
                        first ? [clock stringFromDate:first] : @"-",
                        last ? [clock stringFromDate:last] : @"-",
                        [clock stringFromDate:since],

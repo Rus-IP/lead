@@ -18,6 +18,65 @@ static atomic_bool sForeground = true;
 static _Atomic(const char *) sMainPhase = "none";
 static atomic_int sNetActive = 0;
 
+static os_unfair_lock sHotFlagsLock = OS_UNFAIR_LOCK_INIT;
+static atomic_bool sHotFlagsDirty = true;
+static atomic_uint_fast64_t sHotFlagsBits = 0;
+
+static void ensureHotFlagsObserver(void) {
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+    [nc addObserverForName:NSUserDefaultsDidChangeNotification object:nil queue:nil usingBlock:^(__unused NSNotification *note) {
+      atomic_store_explicit(&sHotFlagsDirty, true, memory_order_release);
+    }];
+    [nc addObserverForName:@"LeadSettingsDidChangeNotification" object:nil queue:nil usingBlock:^(__unused NSNotification *note) {
+      atomic_store_explicit(&sHotFlagsDirty, true, memory_order_release);
+    }];
+  });
+}
+
+void LeadHotFlagsInvalidate(void) {
+  atomic_store_explicit(&sHotFlagsDirty, true, memory_order_release);
+}
+
+uint64_t LeadHotFlags(void) {
+  ensureHotFlagsObserver();
+  if (!atomic_load_explicit(&sHotFlagsDirty, memory_order_acquire)) {
+    return atomic_load_explicit(&sHotFlagsBits, memory_order_relaxed);
+  }
+  os_unfair_lock_lock(&sHotFlagsLock);
+  if (atomic_load_explicit(&sHotFlagsDirty, memory_order_relaxed)) {
+    // Clear dirty before reading so any concurrent write during our read re-sets dirty.
+    atomic_store_explicit(&sHotFlagsDirty, false, memory_order_release);
+    NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
+    uint64_t bits = 0;
+    if ([d boolForKey:kAntiRevoke])                 bits |= (1ULL << 0);
+    if ([d boolForKey:kAntiSelfDestruct])           bits |= (1ULL << 1);
+    if ([d boolForKey:kAntiAutoDelete])             bits |= (1ULL << 2);
+    if ([d boolForKey:kAntiEdit])                   bits |= (1ULL << 3);
+    if ([d boolForKey:kShowIosRestricted])          bits |= (1ULL << 4);
+    if ([d boolForKey:kDisableForwardRestriction])  bits |= (1ULL << 5);
+    if ([d boolForKey:kHideProxyPromo])             bits |= (1ULL << 6);
+    if ([d boolForKey:kDisableAllAds])              bits |= (1ULL << 7);
+    if ([d boolForKey:kGhostModeEnabled])           bits |= (1ULL << 8);
+    if ([d boolForKey:kGhostKeepVoiceUnread])       bits |= (1ULL << 9);
+    if ([d boolForKey:kDownloadStories])            bits |= (1ULL << 10);
+    if ([d boolForKey:kHideStories])                bits |= (1ULL << 11);
+    if ([d boolForKey:kSaveDeletedStories])         bits |= (1ULL << 12);
+    if ([d boolForKey:kVisualStarsEnabled]) {
+      id amt = [d objectForKey:kVisualStarsAmount];
+      long long val = [amt respondsToSelector:@selector(longLongValue)] ? [amt longLongValue] : (long long)[d integerForKey:kVisualStarsAmount];
+      if (val > 0) bits |= (1ULL << 13);
+    }
+    if ([d boolForKey:kLeadDiagnostics])            bits |= (1ULL << 14);
+    if ([d boolForKey:kProfileChangesLog])          bits |= (1ULL << 15);
+    atomic_store_explicit(&sHotFlagsBits, bits, memory_order_release);
+  }
+  uint64_t res = atomic_load_explicit(&sHotFlagsBits, memory_order_relaxed);
+  os_unfair_lock_unlock(&sHotFlagsLock);
+  return res;
+}
+
 static os_log_t leadDiagOSLog(void) {
   static os_log_t logObj;
   static dispatch_once_t once;
@@ -241,10 +300,14 @@ static void logStartupSnapshot(void) {
     NSString *prefsPath = [[NSHomeDirectory() stringByAppendingPathComponent:@"Library/Preferences"]
         stringByAppendingPathComponent:[bundleId stringByAppendingString:@".plist"]];
     NSString *recentPath = [NSHomeDirectory() stringByAppendingPathComponent:@"Documents/lead_recent_messages.plist"];
+    NSString *snapPath = [NSHomeDirectory() stringByAppendingPathComponent:@"Documents/lead_text_snapshots.plist"];
+    NSString *histPath = [NSHomeDirectory() stringByAppendingPathComponent:@"Documents/lead_edit_history.plist"];
     unsigned long long prefsKB = [[fm attributesOfItemAtPath:prefsPath error:nil] fileSize] / 1024ULL;
     unsigned long long recentKB = [[fm attributesOfItemAtPath:recentPath error:nil] fileSize] / 1024ULL;
+    unsigned long long snapKB = [[fm attributesOfItemAtPath:snapPath error:nil] fileSize] / 1024ULL;
+    unsigned long long histKB = [[fm attributesOfItemAtPath:histPath error:nil] fileSize] / 1024ULL;
     NSString *counts = [TLParser perfCountersSummary] ?: @"";
-    LeadPerfLog([NSString stringWithFormat:@"start prefsKB=%llu recentKB=%llu %@", prefsKB, recentKB, counts]);
+    LeadPerfLog([NSString stringWithFormat:@"start prefsKB=%llu recentKB=%llu snapKB=%llu histKB=%llu %@", prefsKB, recentKB, snapKB, histKB, counts]);
     logSystemStateIfNeeded(YES);
   });
 }

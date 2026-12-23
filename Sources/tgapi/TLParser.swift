@@ -1,9 +1,33 @@
 import Foundation
 import tgapiC
 
+@objc(LeadNodeLayoutInfo)
+final class LeadNodeLayoutInfo: NSObject {
+    @objc let msgId: NSNumber
+    @objc let isDeleted: Bool
+    @objc let isEdited: Bool
+    @objc let isSelfDestruct: Bool
+    @objc let editKey: NSString?
+    @objc let peerTag: NSString?
+
+    init(msgId: NSNumber, isDeleted: Bool, isEdited: Bool, isSelfDestruct: Bool, editKey: NSString?, peerTag: NSString?) {
+        self.msgId = msgId
+        self.isDeleted = isDeleted
+        self.isEdited = isEdited
+        self.isSelfDestruct = isSelfDestruct
+        self.editKey = editKey
+        self.peerTag = peerTag
+    }
+}
+
 @objc(TLParser)
 class TLParser: NSObject {
     @objc static var sharedContext: Any?
+
+    @inline(__always)
+    private static func hasHotFlag(_ bit: UInt64) -> Bool {
+        return (LeadHotFlags() & bit) != 0
+    }
 
     @inline(__always)
     private static func timedSync<T>(_ queueName: String, on queue: DispatchQueue, _ body: () -> T) -> T {
@@ -26,6 +50,22 @@ class TLParser: NSObject {
         }
     }
 
+    @discardableResult
+    private static func writeBinaryPlist(_ value: Any, to path: String, key: String, count: Int) -> Bool {
+        let t0 = CFAbsoluteTimeGetCurrent()
+        do {
+            let data = try PropertyListSerialization.data(fromPropertyList: value, format: .binary, options: 0)
+            try data.write(to: URL(fileURLWithPath: path), options: .atomic)
+            let ms = (CFAbsoluteTimeGetCurrent() - t0) * 1000.0
+            if ms >= 5.0 {
+                LeadPerfLog(String(format: "filewrite key=%@ n=%d ms=%.1f", key, count, ms))
+            }
+            return true
+        } catch {
+            return false
+        }
+    }
+
     // Thread-safe set of message IDs saved from deletion.
     private static let deletedQueue = DispatchQueue(label: "com.lead.deletedIds",
                                                     attributes: .concurrent)
@@ -40,7 +80,10 @@ class TLParser: NSObject {
     private static var _editedLoaded = false
     // Scoped keys (see editScope) of messages whose media was replaced.
     private static var _editedMediaKeys = Set<String>()
-    private static let editHistoryQueue = DispatchQueue(label: "com.lead.editHistory")
+    private static let editHistoryQueue = DispatchQueue(label: "com.lead.editHistory",
+                                                        attributes: .concurrent)
+    private static let editPersistIOQueue = DispatchQueue(label: "com.lead.editPersist.io", qos: .utility)
+    private static let recentPersistIOQueue = DispatchQueue(label: "com.lead.recentPersist.io", qos: .utility)
     private static let editHistoryUdKey = "LeadEditHistory"
     private static let textSnapshotsUdKey = "LeadMessageTextSnapshots"
     private static var protectedChannelIds = Set<Int64>()
@@ -194,6 +237,14 @@ class TLParser: NSObject {
             mergeLoadedInt32((defaults.array(forKey: timedMediaUdKey) as? [Int32]) ?? [], into: &_timedMediaIds, order: &_timedMediaOrder, limit: 1000)
             mergeLoadedInt32((defaults.array(forKey: voiceMediaUdKey) as? [Int32]) ?? [], into: &_voiceMediaIds, order: &_voiceMediaOrder, limit: 2000)
             mergeLoadedStrings((defaults.array(forKey: voiceChannelUdKey) as? [String]) ?? [], into: &_voiceChannelKeys, order: &_voiceChannelOrder, limit: 2000)
+        }
+        if !isExtension {
+            // Warm edit-history and snapshot caches at startup and migrate them out of
+            // UserDefaults into dedicated binary plists so layout never stalls on first chat.
+            editHistoryQueue.async(flags: .barrier) {
+                _ = cachedEditHistoryLocked()
+                _ = cachedTextSnapshotsLocked()
+            }
         }
     }
 
@@ -424,8 +475,7 @@ class TLParser: NSObject {
         return MessageRef(id: id, peerNamespace: peerNamespace, peerId: peerIdRaw, messageNamespace: messageNamespace)
     }
 
-    static func getMessageRefFromNode(_ node: Any) -> MessageRef? {
-        guard let item = itemFromNode(node) else { return nil }
+    private static func getMessageRef(forItem item: Any) -> MessageRef? {
         let isObject = Mirror(reflecting: item).displayStyle == .class
         if isObject {
             messageRefCacheLock.lock()
@@ -451,6 +501,55 @@ class TLParser: NSObject {
             messageRefCacheLock.unlock()
         }
         return ref
+    }
+
+    static func getMessageRefFromNode(_ node: Any) -> MessageRef? {
+        guard let item = itemFromNode(node) else { return nil }
+        return getMessageRef(forItem: item)
+    }
+
+    /// Single-pass lookup for the message bubble layout hook: extracts `item` and
+    /// `MessageRef` once instead of repeating Mirror walks for each badge check.
+    @objc static func layoutInfoForNode(_ node: Any, observeEdit: Bool) -> LeadNodeLayoutInfo? {
+        guard let item = itemFromNode(node), let ref = getMessageRef(forItem: item) else { return nil }
+        if observeEdit && ref.isComparable {
+            observeMessageText(forItem: item, ref: ref)
+        }
+        let isDeletedMsg: Bool
+        let isEditedMsg: Bool
+        let isSelfDestructMsg: Bool
+        let editKeyStr: NSString?
+        if ref.isComparable {
+            if ref.peerNamespace == 2 {
+                isDeletedMsg = isDeleted(id: ref.id, channelId: ref.peerId)
+            } else {
+                isDeletedMsg = isDeleted(id: ref.id, channelId: nil, peerTag: (ref.peerNamespace == 0 ? "u" : "g") + "\(ref.peerId)")
+            }
+            let scope = editScope(namespace: ref.peerNamespace, peerId: ref.peerId)
+            isEditedMsg = ref.id != 0 && isEdited(id: ref.id, scope: scope)
+            isSelfDestructMsg = ref.peerNamespace != 2 && selfDestructingMessageIds.contains(ref.id)
+            editKeyStr = (isEditedMsg && ref.id != 0) ? (scope + "\(ref.id)") as NSString : nil
+        } else {
+            isDeletedMsg = false
+            isEditedMsg = false
+            isSelfDestructMsg = false
+            editKeyStr = nil
+        }
+        let tag: NSString?
+        switch ref.peerNamespace {
+        case 0: tag = "u\(ref.peerId)" as NSString
+        case 1: tag = "g\(ref.peerId)" as NSString
+        case 2: tag = "c\(ref.peerId)" as NSString
+        default: tag = nil
+        }
+        return LeadNodeLayoutInfo(
+            msgId: NSNumber(value: ref.id),
+            isDeleted: isDeletedMsg,
+            isEdited: isEditedMsg,
+            isSelfDestruct: isSelfDestructMsg,
+            editKey: editKeyStr,
+            peerTag: tag
+        )
     }
 
     /// Dynamically extracts message ID from a ChatMessageBubbleItemNode
@@ -1064,8 +1163,7 @@ class TLParser: NSObject {
         let historyKey = "msg:\(key)"
         // "u12:34" → the pre-scope entry "34".
         let legacy = (key as String).hasPrefix("c") ? nil : (key as String).split(separator: ":").last.map { "msg:\($0)" }
-        return timedSync("editHistory", on: editHistoryQueue) {
-            let history = cachedEditHistory()
+        return readEditHistory { history in
             return (history[historyKey] ?? legacy.flatMap { history[$0] } ?? []) as NSArray
         }
     }
@@ -1076,34 +1174,45 @@ class TLParser: NSObject {
     private static let observedItemsLock = NSLock()
 
     @objc static func observeMessageTextFromNode(_ node: Any) {
-        guard UserDefaults.standard.bool(forKey: "LeadAntiEdit") else { return }
-        var item: AnyObject?
-        if let value = itemFromNode(node), Mirror(reflecting: value).displayStyle == .class { item = value as AnyObject }
-        if let item = item {
+        guard hasHotFlag(UInt64(LeadFlagAntiEdit)) else { return }
+        guard let item = itemFromNode(node), let ref = getMessageRef(forItem: item), ref.isComparable else { return }
+        observeMessageText(forItem: item, ref: ref)
+    }
+
+    private static func observeMessageText(forItem item: Any, ref: MessageRef) {
+        guard ref.id != 0 else { return }
+        if Mirror(reflecting: item).displayStyle == .class {
+            let obj = item as AnyObject
             observedItemsLock.lock()
-            let seen = observedItems.contains(item)
-            if !seen { observedItems.add(item) }
+            let seen = observedItems.contains(obj)
+            if !seen { observedItems.add(obj) }
             observedItemsLock.unlock()
             if seen { return }
         }
-        guard getMessageRefFromNode(node)?.isComparable == true,
-              let msgId = getMessageIdFromNode(node),
-              let text = getMessageTextFromNode(node) as String?,
-              !text.isEmpty else {
-            return
+        // Fast path: read text and attributes directly off Postbox.Message without
+        // recursively walking the whole ChatMessageItem (theme, strings, context).
+        let text: String?
+        let attributes: [Any]?
+        if let message = messageFromItem(item) {
+            text = diagChild(message, "text").flatMap(cleanMessageText)
+            attributes = text != nil ? (diagChild(message, "attributes") as? [Any]) : nil
+        } else {
+            text = extractMessageText(fromObject: item, depth: 0)
+            attributes = text != nil ? extractMessageAttributes(fromObject: item, depth: 0) : nil
         }
-        let scope = editScope(forNode: node)
+        guard let text = text, !text.isEmpty else { return }
+        let scope = editScope(namespace: ref.peerNamespace, peerId: ref.peerId)
         // Telegram bumps a message's EditedMessageAttribute (and re-lays out the
         // node) for things that aren't real edits — adding a reaction, a view-count
         // bump, link-preview attachment finishing after send, etc. The stock client
         // hides the "edited" label in those cases via isHidden on that attribute.
         // If we can find the attribute, trust it instead of raw text diffing —
         // otherwise a reaction or a normal send can falsely mark a message edited.
-        if let attributes = getMessageAttributesFromNode(node), !isVisibleEdit(attributes: attributes) {
-            updateSnapshotOnly(id: msgId.int32Value, scope: scope, text: text)
+        if let attributes = attributes, !isVisibleEdit(attributes: attributes) {
+            updateSnapshotOnly(id: ref.id, scope: scope, text: text)
             return
         }
-        recordObservedText(id: msgId.int32Value, scope: scope, text: text)
+        recordObservedText(id: ref.id, scope: scope, text: text)
     }
 
     private static func getMessageAttributesFromNode(_ node: Any) -> [Any]? {
@@ -1152,51 +1261,119 @@ class TLParser: NSObject {
         return false
     }
 
-    // In-memory mirrors of the edit-history UserDefaults entries, only touched on
-    // editHistoryQueue. The message layout hook asks about every node on every
-    // layout pass; re-reading and bridging these dictionaries there stalled scrolling.
+    // In-memory mirrors of edit history and text snapshots, persisted to dedicated
+    // binary plists instead of UserDefaults.standard (which held a 3+ MB plist and
+    // blocked CFPreferences reads on the main and MTProto threads during every write).
     private static var _editHistoryCache: [String: [[String: Any]]]?
     private static var _textSnapshotsCache: [String: String]?
+    private static var _editHistoryDirty = false
+    private static var _textSnapshotsDirty = false
 
-    private static func cachedEditHistory() -> [String: [[String: Any]]] {
+    private static var editHistoryFilePath: String {
+        return (NSHomeDirectory() as NSString).appendingPathComponent("Documents/lead_edit_history.plist")
+    }
+
+    private static var textSnapshotsFilePath: String {
+        return (NSHomeDirectory() as NSString).appendingPathComponent("Documents/lead_text_snapshots.plist")
+    }
+
+    // Must be called inside an editHistoryQueue barrier.
+    private static func cachedEditHistoryLocked() -> [String: [[String: Any]]] {
         if let cached = _editHistoryCache { return cached }
-        let loaded = UserDefaults.standard.dictionary(forKey: editHistoryUdKey) as? [String: [[String: Any]]] ?? [:]
+        let path = editHistoryFilePath
+        let loaded: [String: [[String: Any]]]
+        if FileManager.default.fileExists(atPath: path) {
+            loaded = NSDictionary(contentsOfFile: path) as? [String: [[String: Any]]] ?? [:]
+            if UserDefaults.standard.object(forKey: editHistoryUdKey) != nil {
+                editPersistIOQueue.async {
+                    UserDefaults.standard.removeObject(forKey: editHistoryUdKey)
+                }
+            }
+        } else {
+            loaded = UserDefaults.standard.dictionary(forKey: editHistoryUdKey) as? [String: [[String: Any]]] ?? [:]
+            if !loaded.isEmpty {
+                let migrated = loaded
+                editPersistIOQueue.async {
+                    if writeBinaryPlist(migrated, to: path, key: editHistoryUdKey, count: migrated.count) {
+                        UserDefaults.standard.removeObject(forKey: editHistoryUdKey)
+                    }
+                }
+            }
+        }
         _editHistoryCache = loaded
         return loaded
     }
 
-    private static func cachedTextSnapshots() -> [String: String] {
+    // Must be called inside an editHistoryQueue barrier.
+    private static func cachedTextSnapshotsLocked() -> [String: String] {
         if let cached = _textSnapshotsCache { return cached }
-        let loaded = UserDefaults.standard.dictionary(forKey: textSnapshotsUdKey) as? [String: String] ?? [:]
+        let path = textSnapshotsFilePath
+        let loaded: [String: String]
+        if FileManager.default.fileExists(atPath: path) {
+            loaded = NSDictionary(contentsOfFile: path) as? [String: String] ?? [:]
+            if UserDefaults.standard.object(forKey: textSnapshotsUdKey) != nil {
+                editPersistIOQueue.async {
+                    UserDefaults.standard.removeObject(forKey: textSnapshotsUdKey)
+                }
+            }
+        } else {
+            loaded = UserDefaults.standard.dictionary(forKey: textSnapshotsUdKey) as? [String: String] ?? [:]
+            if !loaded.isEmpty {
+                let migrated = loaded
+                editPersistIOQueue.async {
+                    if writeBinaryPlist(migrated, to: path, key: textSnapshotsUdKey, count: migrated.count) {
+                        UserDefaults.standard.removeObject(forKey: textSnapshotsUdKey)
+                    }
+                }
+            }
+        }
         _textSnapshotsCache = loaded
         return loaded
     }
 
-    // Called on editHistoryQueue. Only the in-memory cache changes here; the disk
-    // write is batched (scheduleEditPersist). Writing the whole dictionary for every
-    // message laid out kept editHistoryQueue busy, and the layout-time reads
-    // (editHistoryQueue.sync) waited behind those writes when a chat opened.
+    // Concurrent read on editHistoryQueue once loaded; upgrades to barrier once if not yet warmed.
+    private static func readEditHistory<T>(_ body: ([String: [[String: Any]]]) -> T) -> T {
+        let fast: T? = timedSync("editHistory", on: editHistoryQueue) {
+            guard let cached = _editHistoryCache else { return nil }
+            return body(cached)
+        }
+        if let result = fast { return result }
+        return editHistoryQueue.sync(flags: .barrier) {
+            return body(cachedEditHistoryLocked())
+        }
+    }
+
+    // Called on editHistoryQueue inside a barrier. Only the in-memory cache changes here;
+    // the disk write is batched (scheduleEditPersist) to its own binary plist file.
     private static func storeTextSnapshots(_ snapshots: inout [String: String]) {
         trimStringDictionary(&snapshots, limit: 1200)
         _textSnapshotsCache = snapshots
+        _textSnapshotsDirty = true
         scheduleEditPersist()
     }
 
     private static var editPersistScheduled = false
 
-    // Called on editHistoryQueue.
+    // Called on editHistoryQueue inside a barrier.
     private static func scheduleEditPersist() {
         _ = flushOnBackground
         guard !editPersistScheduled else { return }
         editPersistScheduled = true
-        editHistoryQueue.asyncAfter(deadline: .now() + 2) {
+        editHistoryQueue.asyncAfter(deadline: .now() + 10, flags: .barrier) {
             guard editPersistScheduled else { return }
             editPersistScheduled = false
-            let snapshots = _textSnapshotsCache
-            let history = _editHistoryCache
-            DispatchQueue.global(qos: .utility).async {
-                if let snapshots = snapshots { udSetTimed(snapshots, forKey: textSnapshotsUdKey, count: snapshots.count) }
-                if let history = history { udSetTimed(history, forKey: editHistoryUdKey, count: history.count) }
+            let snapshots: [String: String]? = _textSnapshotsDirty ? _textSnapshotsCache : nil
+            let history: [String: [[String: Any]]]? = _editHistoryDirty ? _editHistoryCache : nil
+            _textSnapshotsDirty = false
+            _editHistoryDirty = false
+            guard snapshots != nil || history != nil else { return }
+            editPersistIOQueue.async {
+                if let snapshots = snapshots {
+                    _ = writeBinaryPlist(snapshots, to: textSnapshotsFilePath, key: textSnapshotsUdKey, count: snapshots.count)
+                }
+                if let history = history {
+                    _ = writeBinaryPlist(history, to: editHistoryFilePath, key: editHistoryUdKey, count: history.count)
+                }
             }
         }
     }
@@ -1205,11 +1382,29 @@ class TLParser: NSObject {
     // edit seen just before the app is killed isn't lost.
     private static let flushOnBackground: NSObjectProtocol = NotificationCenter.default.addObserver(
         forName: NSNotification.Name("UIApplicationDidEnterBackgroundNotification"), object: nil, queue: nil) { _ in
-        editHistoryQueue.sync {
+        var pendingSnapshots: [String: String]?
+        var pendingHistory: [String: [[String: Any]]]?
+        editHistoryQueue.sync(flags: .barrier) {
             guard editPersistScheduled else { return }
             editPersistScheduled = false
-            if let snapshots = _textSnapshotsCache { udSetTimed(snapshots, forKey: textSnapshotsUdKey, count: snapshots.count) }
-            if let history = _editHistoryCache { udSetTimed(history, forKey: editHistoryUdKey, count: history.count) }
+            if _textSnapshotsDirty {
+                pendingSnapshots = _textSnapshotsCache
+                _textSnapshotsDirty = false
+            }
+            if _editHistoryDirty {
+                pendingHistory = _editHistoryCache
+                _editHistoryDirty = false
+            }
+        }
+        if pendingSnapshots != nil || pendingHistory != nil {
+            editPersistIOQueue.async {
+                if let snapshots = pendingSnapshots {
+                    _ = writeBinaryPlist(snapshots, to: textSnapshotsFilePath, key: textSnapshotsUdKey, count: snapshots.count)
+                }
+                if let history = pendingHistory {
+                    _ = writeBinaryPlist(history, to: editHistoryFilePath, key: editHistoryUdKey, count: history.count)
+                }
+            }
         }
         deletedQueue.sync(flags: .barrier) {
             guard deletedPersistScheduled else { return }
@@ -1238,9 +1433,9 @@ class TLParser: NSObject {
     private static func updateSnapshotOnly(id: Int32, scope: String, text: String) {
         let trimmed = textWithoutMarkers(text)
         guard id != 0, !trimmed.isEmpty else { return }
-        editHistoryQueue.async {
+        editHistoryQueue.async(flags: .barrier) {
             let key = editHistoryKey(id, scope: scope)
-            var snapshots = cachedTextSnapshots()
+            var snapshots = cachedTextSnapshotsLocked()
             guard snapshots[key] != trimmed else { return }
             snapshots[key] = trimmed
             storeTextSnapshots(&snapshots)
@@ -1249,16 +1444,15 @@ class TLParser: NSObject {
 
     @objc static func editHistoryForMessageId(_ msgId: NSNumber) -> NSArray {
         let key = editHistoryKey(msgId.int32Value, scope: "")
-        return timedSync("editHistory", on: editHistoryQueue) {
-            return (cachedEditHistory()[key] ?? []) as NSArray
+        return readEditHistory { history in
+            return (history[key] ?? []) as NSArray
         }
     }
 
     private static func hasEditHistory(_ id: Int32, scope: String) -> Bool {
         let key = editHistoryKey(id, scope: scope)
         let legacy = legacyEditKey(id, scope: scope)
-        return timedSync("editHistory", on: editHistoryQueue) {
-            let history = cachedEditHistory()
+        return readEditHistory { history in
             return !(history[key] ?? legacy.flatMap { history[$0] } ?? []).isEmpty
         }
     }
@@ -1311,10 +1505,10 @@ class TLParser: NSObject {
         let trimmed = textWithoutMarkers(text)
         guard id != 0, !trimmed.isEmpty else { return }
 
-        editHistoryQueue.async {
+        editHistoryQueue.async(flags: .barrier) {
             let key = editHistoryKey(id, scope: scope)
             let legacyKey = legacyEditKey(id, scope: scope)
-            var snapshots = cachedTextSnapshots()
+            var snapshots = cachedTextSnapshotsLocked()
 
             guard let previous = snapshots[key] ?? legacyKey.flatMap({ snapshots[$0] }), !previous.isEmpty else {
                 snapshots[key] = trimmed
@@ -1324,7 +1518,7 @@ class TLParser: NSObject {
 
             guard previous != trimmed else { return }
 
-            var allHistory = cachedEditHistory()
+            var allHistory = cachedEditHistoryLocked()
             var versions = allHistory[key] ?? legacyKey.flatMap({ allHistory[$0] }) ?? []
             let now = Int(Date().timeIntervalSince1970)
 
@@ -1356,6 +1550,7 @@ class TLParser: NSObject {
             addEditedId(id)
             trimHistoryDictionary(&allHistory, limit: 1000)
             _editHistoryCache = allHistory
+            _editHistoryDirty = true
             scheduleEditPersist()
             snapshots[key] = trimmed
             storeTextSnapshots(&snapshots)
@@ -1779,7 +1974,7 @@ class TLParser: NSObject {
     }
 
     private static var isHideStories: Bool {
-        return UserDefaults.standard.bool(forKey: "LeadHideStories")
+        return hasHotFlag(UInt64(LeadFlagHideStories))
     }
 
     // stories_max_id draws the story ring around avatars: user flags2.5, channel flags2.4.
@@ -2178,22 +2373,26 @@ class TLParser: NSObject {
     // Whether any enabled feature needs responses/updates parsed. Hooks.xm asks this
     // before unpacking live updates, so both paths stay in step.
     @objc static var wantsPatching: Bool {
-        let defaults = UserDefaults.standard
-        let isStories = defaults.bool(forKey: "LeadDownloadStories") || isHideStories
-        let isGhostVoice = defaults.bool(forKey: "LeadGhostModeEnabled") && defaults.bool(forKey: "LeadGhostKeepVoiceUnread")
-        // Anti-Revoke needs the parse too: it feeds the deleted-messages log.
-        return defaults.bool(forKey: "LeadAntiSelfDestruct") ||
-            defaults.bool(forKey: "LeadAntiAutoDelete") ||
-            defaults.bool(forKey: "disableForwardRestriction") ||
-            defaults.bool(forKey: "LeadAntiEdit") ||
-            defaults.bool(forKey: "LeadAntiRevoke") ||
-            defaults.bool(forKey: "LeadHideProxyPromo") || defaults.bool(forKey: "disableAllAds") ||
-            isGhostVoice || visualStarsAmount() != nil || isStories || isSavingDeletedStories
+        let flags = LeadHotFlags()
+        let isGhostVoice = (flags & UInt64(LeadFlagGhostMode)) != 0 && (flags & UInt64(LeadFlagGhostKeepVoice)) != 0
+        let directMask = UInt64(LeadFlagAntiSelfDestruct) |
+            UInt64(LeadFlagAntiAutoDelete) |
+            UInt64(LeadFlagDisableForward) |
+            UInt64(LeadFlagAntiEdit) |
+            UInt64(LeadFlagAntiRevoke) |
+            UInt64(LeadFlagHideProxyPromo) |
+            UInt64(LeadFlagDisableAllAds) |
+            UInt64(LeadFlagVisualStars) |
+            UInt64(LeadFlagDownloadStories) |
+            UInt64(LeadFlagHideStories) |
+            UInt64(LeadFlagSaveDeletedStories)
+        return isGhostVoice || (flags & directMask) != 0
     }
 
     @objc static func stripAntiSelfDestruct(_ data: NSData) -> NSData? {
         // The proxy's sponsored channel is an ad too: "Disable all ads" hides it as well.
-        let isHidePromo = UserDefaults.standard.bool(forKey: "LeadHideProxyPromo") || UserDefaults.standard.bool(forKey: "disableAllAds")
+        let hotFlags = LeadHotFlags()
+        let isHidePromo = (hotFlags & (UInt64(LeadFlagHideProxyPromo) | UInt64(LeadFlagDisableAllAds))) != 0
         guard wantsPatching else { return nil }
         let buffer = Buffer(data: data as Data)
         let reader = BufferReader(buffer)
@@ -2773,8 +2972,8 @@ extension TLParser {
     private static var isLogging: Bool {
         // The extension has no use for the log: what it sees comes back through the handoff.
         if isExtension { return false }
-        let defaults = UserDefaults.standard
-        return defaults.bool(forKey: "LeadAntiRevoke") || defaults.bool(forKey: "LeadAntiEdit") || defaults.bool(forKey: "LeadProfileChangesLog")
+        let mask = UInt64(LeadFlagAntiRevoke) | UInt64(LeadFlagAntiEdit) | UInt64(LeadFlagProfileChangesLog)
+        return (LeadHotFlags() & mask) != 0
     }
 
     private static var ownDeletions: [Int32: TimeInterval] = [:]
@@ -2814,14 +3013,22 @@ extension TLParser {
         }
     }
 
-    // Called on logQueue. Batches disk writes: the cache changes with every update.
+    // Called on logQueue. Batches disk writes off logQueue using binary plist so
+    // writing a ~1.9 MB file never stalls logQueue updates.
     private static func scheduleRecentSave() {
         guard !recentSaveScheduled else { return }
         recentSaveScheduled = true
         logQueue.asyncAfter(deadline: .now() + 8) {
             recentSaveScheduled = false
-            let payload: NSDictionary = ["texts": recentTexts, "order": recentOrder, "names": peerNames, "profiles": peerProfiles]
-            payload.write(toFile: recentFilePath, atomically: true)
+            let texts = recentTexts
+            let order = recentOrder
+            let names = peerNames
+            let profiles = peerProfiles
+            let path = recentFilePath
+            recentPersistIOQueue.async {
+                let payload: NSDictionary = ["texts": texts, "order": order, "names": names, "profiles": profiles]
+                _ = writeBinaryPlist(payload, to: path, key: "LeadRecentMessages", count: order.count)
+            }
         }
     }
 
@@ -3160,7 +3367,7 @@ extension TLParser {
     }
 
     static var isSavingDeletedStories: Bool {
-        return UserDefaults.standard.bool(forKey: "LeadSaveDeletedStories")
+        return hasHotFlag(UInt64(LeadFlagSaveDeletedStories))
     }
 
     private static func storyId(_ story: Api.StoryItem) -> Int32 {
@@ -3317,6 +3524,7 @@ extension TLParser {
     private static let diagMaxDuration: TimeInterval = 30 * 60
 
     @objc static var diagEnabled: Bool {
+        guard hasHotFlag(UInt64(LeadFlagDiagnostics)) else { return false }
         let defaults = UserDefaults.standard
         guard defaults.bool(forKey: "LeadDiagnostics") else { return false }
         let now = Date().timeIntervalSince1970
@@ -3525,6 +3733,7 @@ extension TLParser {
         guard let path = bridgeFile("settings.plist"),
               let values = NSDictionary(contentsOfFile: path) as? [String: Any] else { return false }
         UserDefaults.standard.register(defaults: values)
+        LeadHotFlagsInvalidate()
         let ghostVoice = (values["LeadGhostModeEnabled"] as? Bool) == true &&
                          (values["LeadGhostKeepVoiceUnread"] as? Bool) == true
         return ghostVoice || bridgedKeys.contains { !inertBridgedKeys.contains($0) && (values[$0] as? Bool) == true }

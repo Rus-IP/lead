@@ -277,17 +277,17 @@ static __weak id sLeadRequestService;
     // arrives here, not through the live parseMessage: hook, so without this
     // the deletion goes through unpatched — this was why anti-revoke appeared
     // to only work in private chats and not in groups/channels.
-    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
-    BOOL antiRevoke = [defaults boolForKey:kAntiRevoke];
-    BOOL antiSelfDestruct = [defaults boolForKey:kAntiSelfDestruct];
-    BOOL antiAutoDelete = [defaults boolForKey:kAntiAutoDelete];
-    if (antiRevoke || antiSelfDestruct || antiAutoDelete ||
-        [defaults boolForKey:kDisableForwardRestriction]) {
+    uint64_t flags = LeadHotFlags();
+    BOOL antiRevoke = (flags & (1ULL << 0)) != 0;
+    BOOL antiSelfDestruct = (flags & (1ULL << 1)) != 0;
+    BOOL antiAutoDelete = (flags & (1ULL << 2)) != 0;
+    BOOL disableForward = (flags & (1ULL << 5)) != 0;
+    if (antiRevoke || antiSelfDestruct || antiAutoDelete || disableForward) {
       NSData *cleared = neutralizePayload(toUse, antiRevoke, antiSelfDestruct, antiAutoDelete);
       if (cleared)
         toUse = cleared;
     }
-    if ([defaults boolForKey:kShowIosRestricted]) {
+    if ((flags & (1ULL << 4)) != 0) {
       NSData *unrestricted = stripIosRestrictionRules(toUse);
       if (unrestricted)
         toUse = unrestricted;
@@ -771,10 +771,10 @@ static NSData *stripIosRestrictionRules(NSData *data) {
     LeadPerfNetEnter();
     CFTimeInterval t0 = CACurrentMediaTime();
 
-    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
-    BOOL antiRevoke = [defaults boolForKey:kAntiRevoke];
-    BOOL antiSelfDestruct = [defaults boolForKey:kAntiSelfDestruct];
-    BOOL antiAutoDelete = [defaults boolForKey:kAntiAutoDelete];
+    uint64_t flags = LeadHotFlags();
+    BOOL antiRevoke = (flags & (1ULL << 0)) != 0;
+    BOOL antiSelfDestruct = (flags & (1ULL << 1)) != 0;
+    BOOL antiAutoDelete = (flags & (1ULL << 2)) != 0;
     BOOL modified = NO;
 
     if (antiRevoke || antiSelfDestruct || antiAutoDelete) {
@@ -830,7 +830,7 @@ static NSData *stripIosRestrictionRules(NSData *data) {
     // restriction rules — patch them too, or the next update would hide the
     // channel again. Only a byte inside a string changes; lengths and pts
     // are untouched.
-    if ([defaults boolForKey:kShowIosRestricted]) {
+    if ((flags & (1ULL << 4)) != 0) {
       NSData *unrestricted = stripIosRestrictionRules(data);
       if (unrestricted) {
         data = unrestricted;
