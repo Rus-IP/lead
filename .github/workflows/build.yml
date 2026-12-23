@@ -43,27 +43,84 @@ on:
                 default: ''
                 type: string
 
+env:
+    THEOS: ${{ github.workspace }}/theos
+    HOMEBREW_NO_AUTO_UPDATE: 1
+    HOMEBREW_NO_INSTALL_CLEANUP: 1
+
 jobs:
     build:
         runs-on: ${{ inputs.runner || 'macos-15-intel' }}
+        timeout-minutes: 30
         steps:
             - uses: actions/checkout@v4
 
-            - name: Set up Theos
-              uses: waruhachi/theos-action@v2.4.6
+            - name: Check out Theos
+              uses: actions/checkout@v4
               with:
-                theos-src: 'waruhachi/theos'
-                theos-branch: 'main'
-                sdks-src: 'waruhachi/sdks'
-                sdks-branch: 'main'
+                  repository: theos/theos
+                  ref: cdc3404953920f96877a4701ed083f64616d7d4c
+                  path: theos
+                  submodules: recursive
 
-            # tools/package_variants.sh builds the rootless and RootHide debs with it.
+            - name: Check out iOS 16.5 SDK
+              uses: actions/checkout@v4
+              with:
+                  repository: waruhachi/sdks
+                  ref: main
+                  path: theos/sdks
+                  sparse-checkout: iPhoneOS16.5.sdk
+
+            - name: Swift support cache key
+              id: swiftkey
+              run: echo "key=$(git -C theos/vendor/swift-support rev-parse HEAD)-$(xcrun swift --version 2>/dev/null | shasum | cut -c1-12)" >> "$GITHUB_OUTPUT"
+
+            - uses: actions/cache@v4
+              with:
+                  path: theos/vendor/swift-support/.theos_build
+                  key: theos-swift-${{ runner.os }}-${{ runner.arch }}-${{ steps.swiftkey.outputs.key }}
+
+            # Pinned ldid binary instead of brew: Homebrew no longer publishes Intel macOS bottles.
+            - name: Install ldid
+              shell: bash
+              run: |
+                  set -euo pipefail
+                  LDID_VER=v2.1.5-procursus8
+                  if [ "$(uname -m)" = arm64 ]; then
+                    arch=arm64
+                    sha=99b8c3052c188184e259b9c512f8ceb7c40ca89e44c99bb96b38c4bd635ff4df
+                  else
+                    arch=x86_64
+                    sha=d15baf446b7908b202210f3d852e8ba794c6fba4d7f83fe55f9db89b2a2ff9f6
+                  fi
+                  BIN="$HOME/.local/bin"
+                  mkdir -p "$BIN"
+                  curl -fsSL --retry 3 -o "$BIN/ldid" \
+                    "https://github.com/ProcursusTeam/ldid/releases/download/$LDID_VER/ldid_macosx_$arch"
+                  echo "$sha  $BIN/ldid" | shasum -a 256 -c -
+                  chmod 755 "$BIN/ldid"
+                  echo "$BIN" >> "$GITHUB_PATH"
+
+            # tools/package_variants.sh builds the rootless and RootHide debs with it; skipped for IPA-only builds.
             - name: Install dpkg
+              if: ${{ inputs.decrypted_ipa_url == '' }}
               run: brew install dpkg
 
             - name: Build packages
               shell: bash
-              run: make clean package FINALPACKAGE=1
+              env:
+                  IPA_URL: ${{ inputs.decrypted_ipa_url }}
+              run: |
+                  set -euo pipefail
+                  if [ -n "${IPA_URL:-}" ]; then
+                    make clean all FINALPACKAGE=1
+                    mkdir -p packages
+                    DYLIB="$(find .theos/obj -maxdepth 3 -name 'Lead.dylib' | head -1)"
+                    [ -n "$DYLIB" ] || { echo "::error::Lead.dylib not found"; exit 1; }
+                    cp -f "$DYLIB" packages/Lead.dylib
+                  else
+                    make clean package FINALPACKAGE=1
+                  fi
 
             - name: Upload packages
               uses: actions/upload-artifact@v4
