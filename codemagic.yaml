@@ -1,0 +1,75 @@
+workflows:
+  lead-ipa:
+    name: Build Lead IPA (macOS M2)
+    max_build_duration: 20
+    instance_type: mac_mini_m2
+    environment:
+      groups:
+        - lead_build
+      vars:
+        THEOS: $CM_BUILD_DIR/theos
+    cache:
+      cache_paths:
+        - $CM_BUILD_DIR/theos/vendor/swift-support/.theos_build
+    scripts:
+      - name: Set up Theos and iOS 16.5 SDK
+        script: |
+          set -euo pipefail
+          if [ ! -d "$THEOS/.git" ]; then
+            git init "$THEOS"
+            git -C "$THEOS" remote add origin https://github.com/theos/theos.git
+            git -C "$THEOS" fetch --depth 1 origin cdc3404953920f96877a4701ed083f64616d7d4c
+            git -C "$THEOS" checkout --detach FETCH_HEAD
+            git -C "$THEOS" submodule update --init --recursive --depth 1
+          fi
+          rm -rf "$THEOS/sdks"
+          git clone --filter=blob:none --no-checkout --depth 1 --branch main https://github.com/waruhachi/sdks.git "$THEOS/sdks"
+          git -C "$THEOS/sdks" sparse-checkout init --cone
+          git -C "$THEOS/sdks" sparse-checkout set iPhoneOS16.5.sdk
+          git -C "$THEOS/sdks" checkout
+
+      - name: Install pinned ldid
+        script: |
+          set -euo pipefail
+          LDID_VER=v2.1.5-procursus8
+          if [ "$(uname -m)" = arm64 ]; then
+            arch=arm64
+            sha=99b8c3052c188184e259b9c512f8ceb7c40ca89e44c99bb96b38c4bd635ff4df
+          else
+            arch=x86_64
+            sha=d15baf446b7908b202210f3d852e8ba794c6fba4d7f83fe55f9db89b2a2ff9f6
+          fi
+          BIN="$HOME/.local/bin"
+          mkdir -p "$BIN"
+          curl -fsSL --retry 3 -o "$BIN/ldid" \
+            "https://github.com/ProcursusTeam/ldid/releases/download/$LDID_VER/ldid_macosx_$arch"
+          echo "$sha  $BIN/ldid" | shasum -a 256 -c -
+          chmod 755 "$BIN/ldid"
+          echo "PATH=$BIN:$PATH" >> "$CM_ENV"
+
+      - name: Build Lead.dylib
+        script: |
+          set -euo pipefail
+          export PATH="$HOME/.local/bin:$PATH"
+          make clean all FINALPACKAGE=1
+          mkdir -p packages
+          DYLIB="$(find .theos/obj -maxdepth 3 -name 'Lead.dylib' | head -1)"
+          [ -n "$DYLIB" ] || { echo "Lead.dylib not found"; exit 1; }
+          cp -f "$DYLIB" packages/Lead.dylib
+          shasum -a 256 packages/Lead.dylib
+
+      - name: Inject into IPA
+        script: |
+          set -euo pipefail
+          [ -n "${DECRYPTED_IPA_URL:-}" ] || { echo "DECRYPTED_IPA_URL is not set"; exit 1; }
+          curl -fsSL -A "Mozilla/5.0" -o input.ipa "$DECRYPTED_IPA_URL"
+          case "$(file --mime-type -b input.ipa)" in
+            application/zip|application/x-ios-app) ;;
+            *) echo "Not an IPA"; exit 1 ;;
+          esac
+          python3 tools/inject_ipa.py input.ipa -o Lead-injected.ipa --dylib packages/Lead.dylib
+          ls -lh Lead-injected.ipa
+          echo "SHORT_SHA=$(git rev-parse --short HEAD)"
+    artifacts:
+      - Lead-injected.ipa
+      - packages/Lead.dylib
