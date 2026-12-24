@@ -1,9 +1,10 @@
 workflows:
   lead-ipa:
     name: Build Lead IPA (macOS M2)
-    max_build_duration: 20
+    max_build_duration: 25
     instance_type: mac_mini_m2
     environment:
+      xcode: latest
       groups:
         - lead_build
       vars:
@@ -12,15 +13,30 @@ workflows:
       cache_paths:
         - $CM_BUILD_DIR/theos/vendor/swift-support/.theos_build
     scripts:
+      # Lead requires waruhachi/theos (Sources/tgapi/UI/Headers.h imports <roothide.h>).
       - name: Set up Theos and iOS 16.5 SDK
         script: |
           set -euo pipefail
-          if [ ! -d "$THEOS/.git" ]; then
+          THEOS_COMMIT=a31b50067327f0b2b355b33e34aa393a09673843
+          if [ ! -d "$THEOS/.git" ] || [ "$(git -C "$THEOS" rev-parse HEAD 2>/dev/null || true)" != "$THEOS_COMMIT" ]; then
+            # Preserve restored swift-support build cache across clean Theos checkout.
+            CACHE_TMP=""
+            if [ -d "$THEOS/vendor/swift-support/.theos_build" ]; then
+              CACHE_TMP="$(mktemp -d)"
+              mv "$THEOS/vendor/swift-support/.theos_build" "$CACHE_TMP/.theos_build"
+            fi
+            rm -rf "$THEOS"
             git init "$THEOS"
-            git -C "$THEOS" remote add origin https://github.com/theos/theos.git
-            git -C "$THEOS" fetch --depth 1 origin cdc3404953920f96877a4701ed083f64616d7d4c
+            git -C "$THEOS" remote add origin https://github.com/waruhachi/theos.git
+            git -C "$THEOS" fetch --depth 1 origin "$THEOS_COMMIT"
             git -C "$THEOS" checkout --detach FETCH_HEAD
             git -C "$THEOS" submodule update --init --recursive --depth 1
+            if [ -n "$CACHE_TMP" ] && [ -d "$CACHE_TMP/.theos_build" ]; then
+              mkdir -p "$THEOS/vendor/swift-support"
+              rm -rf "$THEOS/vendor/swift-support/.theos_build"
+              mv "$CACHE_TMP/.theos_build" "$THEOS/vendor/swift-support/.theos_build"
+              rmdir "$CACHE_TMP" 2>/dev/null || true
+            fi
           fi
           rm -rf "$THEOS/sdks"
           git clone --filter=blob:none --no-checkout --depth 1 --branch main https://github.com/waruhachi/sdks.git "$THEOS/sdks"
@@ -45,7 +61,7 @@ workflows:
             "https://github.com/ProcursusTeam/ldid/releases/download/$LDID_VER/ldid_macosx_$arch"
           echo "$sha  $BIN/ldid" | shasum -a 256 -c -
           chmod 755 "$BIN/ldid"
-          echo "PATH=$BIN:$PATH" >> "$CM_ENV"
+          printf 'PATH="%s"\n' "$BIN:$PATH" >> "$CM_ENV"
 
       - name: Build Lead.dylib
         script: |
@@ -53,21 +69,45 @@ workflows:
           export PATH="$HOME/.local/bin:$PATH"
           make clean all FINALPACKAGE=1
           mkdir -p packages
-          DYLIB="$(find .theos/obj -maxdepth 3 -name 'Lead.dylib' | head -1)"
-          [ -n "$DYLIB" ] || { echo "Lead.dylib not found"; exit 1; }
+          DYLIB=".theos/obj/Lead.dylib"
+          [ -f "$DYLIB" ] || { echo "Fat Lead.dylib not found at $DYLIB"; exit 1; }
           cp -f "$DYLIB" packages/Lead.dylib
+          ARCHS_OUT="$(lipo -archs packages/Lead.dylib)"
+          echo "Lead.dylib archs: $ARCHS_OUT"
+          for req_arch in arm64 arm64e; do
+            echo " $ARCHS_OUT " | grep -q " $req_arch " \
+              || { echo "Lead.dylib missing $req_arch slice (got: $ARCHS_OUT)"; exit 1; }
+          done
           shasum -a 256 packages/Lead.dylib
 
-      - name: Inject into IPA
+      - name: Inject into IPA and verify
         script: |
           set -euo pipefail
           [ -n "${DECRYPTED_IPA_URL:-}" ] || { echo "DECRYPTED_IPA_URL is not set"; exit 1; }
-          curl -fsSL -A "Mozilla/5.0" -o input.ipa "$DECRYPTED_IPA_URL"
+          HTTP_CODE="$(
+            python3 -c 'import json, os; print("url = " + json.dumps(os.environ["DECRYPTED_IPA_URL"].strip()))' \
+            | curl -sSL --retry 3 -A "Mozilla/5.0" -o input.ipa -w '%{http_code}' --config - 2>/dev/null
+          )" || { echo "IPA download failed (curl error)"; exit 1; }
+          case "$HTTP_CODE" in
+            200|206) ;;
+            *) echo "IPA download failed with HTTP $HTTP_CODE"; exit 1 ;;
+          esac
           case "$(file --mime-type -b input.ipa)" in
             application/zip|application/x-ios-app) ;;
-            *) echo "Not an IPA"; exit 1 ;;
+            text/html|text/plain)
+              echo "The IPA link returned HTML: the Drive file is private or gone."
+              exit 1 ;;
+            *)
+              echo "Not an IPA ($(file -b input.ipa | cut -c1-80))"
+              exit 1 ;;
           esac
           python3 tools/inject_ipa.py input.ipa -o Lead-injected.ipa --dylib packages/Lead.dylib
+          LIST="$(unzip -Z1 Lead-injected.ipa)"
+          printf '%s\n' "$LIST" | grep -E '^Payload/[^/]+\.app/Frameworks/Lead\.dylib$' >/dev/null \
+            || { echo "Lead.dylib missing from Lead-injected.ipa"; exit 1; }
+          printf '%s\n' "$LIST" | grep -E '^Payload/[^/]+\.app/Lead\.bundle/' >/dev/null \
+            || { echo "Lead.bundle missing from Lead-injected.ipa"; exit 1; }
+          echo "Verified Lead.dylib and Lead.bundle inside Lead-injected.ipa"
           ls -lh Lead-injected.ipa
           echo "SHORT_SHA=$(git rev-parse --short HEAD)"
     artifacts:

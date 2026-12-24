@@ -10,14 +10,14 @@ on:
     workflow_dispatch:
         inputs:
             decrypted_ipa_url:
-                description: 'Optional: direct URL of a decrypted IPA to inject the fresh Lead.dylib into (an IPA that already has Lead is fine)'
+                description: 'Optional: direct URL of a decrypted IPA (blank = DECRYPTED_IPA_URL repository secret)'
                 required: false
                 type: string
             runner:
                 description: 'GitHub-hosted macOS runner'
-                default: macos-15-intel
+                default: macos-15
                 type: choice
-                options: [macos-15-intel, macos-latest, macos-15]
+                options: [macos-15, macos-15-intel, macos-latest]
             publish:
                 description: 'Publish injected IPA to personal Feather repo'
                 default: true
@@ -50,16 +50,35 @@ env:
 
 jobs:
     build:
-        runs-on: ${{ inputs.runner || 'macos-15-intel' }}
+        runs-on: ${{ inputs.runner || 'macos-15' }}
         timeout-minutes: 30
         steps:
             - uses: actions/checkout@v4
 
+            - name: Resolve IPA input
+              id: ipa
+              shell: bash
+              env:
+                  IPA_URL: ${{ inputs.decrypted_ipa_url || secrets.DECRYPTED_IPA_URL }}
+                  EVENT_NAME: ${{ github.event_name }}
+                  INPUT_PUBLISH: ${{ inputs.publish }}
+              run: |
+                  set -euo pipefail
+                  if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ -n "${IPA_URL:-}" ]; then
+                    echo "has_ipa=true" >> "$GITHUB_OUTPUT"
+                  elif [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "${INPUT_PUBLISH:-true}" != "false" ]; then
+                    echo "::error::Neither decrypted_ipa_url input nor DECRYPTED_IPA_URL secret is set"
+                    exit 1
+                  else
+                    echo "has_ipa=false" >> "$GITHUB_OUTPUT"
+                  fi
+
+            # Lead requires waruhachi/theos (Sources/tgapi/UI/Headers.h imports <roothide.h>).
             - name: Check out Theos
               uses: actions/checkout@v4
               with:
-                  repository: theos/theos
-                  ref: cdc3404953920f96877a4701ed083f64616d7d4c
+                  repository: waruhachi/theos
+                  ref: a31b50067327f0b2b355b33e34aa393a09673843
                   path: theos
                   submodules: recursive
 
@@ -82,6 +101,7 @@ jobs:
 
             # Pinned ldid binary instead of brew: Homebrew no longer publishes Intel macOS bottles.
             - name: Install ldid
+              timeout-minutes: 5
               shell: bash
               run: |
                   set -euo pipefail
@@ -103,26 +123,35 @@ jobs:
 
             # tools/package_variants.sh builds the rootless and RootHide debs with it; skipped for IPA-only builds.
             - name: Install dpkg
-              if: ${{ inputs.decrypted_ipa_url == '' }}
+              timeout-minutes: 10
+              if: ${{ steps.ipa.outputs.has_ipa != 'true' }}
               run: brew install dpkg
 
             - name: Build packages
+              timeout-minutes: 15
               shell: bash
               env:
-                  IPA_URL: ${{ inputs.decrypted_ipa_url }}
+                  HAS_IPA: ${{ steps.ipa.outputs.has_ipa }}
               run: |
                   set -euo pipefail
-                  if [ -n "${IPA_URL:-}" ]; then
+                  if [ "$HAS_IPA" = "true" ]; then
                     make clean all FINALPACKAGE=1
                     mkdir -p packages
-                    DYLIB="$(find .theos/obj -maxdepth 3 -name 'Lead.dylib' | head -1)"
-                    [ -n "$DYLIB" ] || { echo "::error::Lead.dylib not found"; exit 1; }
+                    DYLIB=".theos/obj/Lead.dylib"
+                    [ -f "$DYLIB" ] || { echo "::error::Fat Lead.dylib not found at $DYLIB"; exit 1; }
                     cp -f "$DYLIB" packages/Lead.dylib
+                    ARCHS_OUT="$(lipo -archs packages/Lead.dylib)"
+                    echo "Lead.dylib archs: $ARCHS_OUT"
+                    for req_arch in arm64 arm64e; do
+                      echo " $ARCHS_OUT " | grep -q " $req_arch " \
+                        || { echo "::error::Lead.dylib missing $req_arch slice (got: $ARCHS_OUT)"; exit 1; }
+                    done
                   else
                     make clean package FINALPACKAGE=1
                   fi
 
             - name: Upload packages
+              timeout-minutes: 5
               uses: actions/upload-artifact@v4
               with:
                 name: lead-packages
@@ -131,23 +160,47 @@ jobs:
                     packages/Lead.dylib
 
             - name: Inject into IPA
-              if: ${{ inputs.decrypted_ipa_url != '' }}
+              timeout-minutes: 10
+              if: ${{ steps.ipa.outputs.has_ipa == 'true' }}
               env:
-                  IPA_URL: ${{ inputs.decrypted_ipa_url }}
+                  IPA_URL: ${{ inputs.decrypted_ipa_url || secrets.DECRYPTED_IPA_URL }}
               run: |
-                  curl -fsSL -A "Mozilla/5.0" -o input.ipa "$IPA_URL"
-                  case "$(file --mime-type -b input.ipa)" in application/zip|application/x-ios-app) ;; *) echo "::error::Not an IPA"; exit 1 ;; esac
+                  set -euo pipefail
+                  HTTP_CODE="$(
+                    python3 -c 'import json, os; print("url = " + json.dumps(os.environ["IPA_URL"].strip()))' \
+                    | curl -sSL --retry 3 -A "Mozilla/5.0" -o input.ipa -w '%{http_code}' --config - 2>/dev/null
+                  )" || { echo "::error::IPA download failed (curl error)"; exit 1; }
+                  case "$HTTP_CODE" in
+                    200|206) ;;
+                    *) echo "::error::IPA download failed with HTTP $HTTP_CODE"; exit 1 ;;
+                  esac
+                  case "$(file --mime-type -b input.ipa)" in
+                    application/zip|application/x-ios-app) ;;
+                    text/html|text/plain)
+                      echo "::error::The IPA link returned HTML: the Drive file is private or gone."
+                      exit 1 ;;
+                    *)
+                      echo "::error::Not an IPA ($(file -b input.ipa | cut -c1-80))"
+                      exit 1 ;;
+                  esac
                   python3 tools/inject_ipa.py input.ipa -o Lead-injected.ipa --dylib packages/Lead.dylib
+                  LIST="$(unzip -Z1 Lead-injected.ipa)"
+                  printf '%s\n' "$LIST" | grep -E '^Payload/[^/]+\.app/Frameworks/Lead\.dylib$' >/dev/null \
+                    || { echo "::error::Lead.dylib missing from Lead-injected.ipa"; exit 1; }
+                  printf '%s\n' "$LIST" | grep -E '^Payload/[^/]+\.app/Lead\.bundle/' >/dev/null \
+                    || { echo "::error::Lead.bundle missing from Lead-injected.ipa"; exit 1; }
 
             - name: Upload IPA
-              if: ${{ inputs.decrypted_ipa_url != '' }}
+              timeout-minutes: 5
+              if: ${{ steps.ipa.outputs.has_ipa == 'true' }}
               uses: actions/upload-artifact@v4
               with:
                   name: lead-ipa
                   path: Lead-injected.ipa
 
             - name: Publish to Feather repo
-              if: ${{ github.event_name == 'workflow_dispatch' && inputs.decrypted_ipa_url != '' && inputs.publish != false }}
+              timeout-minutes: 5
+              if: ${{ github.event_name == 'workflow_dispatch' && steps.ipa.outputs.has_ipa == 'true' && inputs.publish != false }}
               env:
                   GH_TOKEN: ${{ secrets.FEATHER_DISPATCH_TOKEN }}
                   SOURCE_REPO: ${{ github.repository }}
@@ -165,17 +218,25 @@ jobs:
                   CONTROL_FILE="layout/DEBIAN/control"
                   [ -f "$CONTROL_FILE" ] || CONTROL_FILE="control"
                   LEAD_VER="$(awk -F': *' '/^Version:/{print $2; exit}' "$CONTROL_FILE" 2>/dev/null || true)"
-                  VERSION_TAG="${LEAD_VER:+Lead $LEAD_VER}"
-                  SHORT_SHA="$(git rev-parse --short HEAD)"
-                  gh workflow run publish.yml -R Rus-IP/feather-repo --ref main \
-                    -f source_repo="$SOURCE_REPO" \
-                    -f run_id="$SOURCE_RUN_ID" \
-                    -f artifact_name="lead-ipa" \
-                    -f app="swiftgram" \
-                    -f short_sha="$SHORT_SHA" \
-                    -f track="$INPUT_TRACK" \
-                    -f branch="$SOURCE_BRANCH" \
-                    -f track_title="$INPUT_TRACK_TITLE" \
-                    -f subtitle="$INPUT_SUBTITLE" \
-                    -f notes="$INPUT_NOTES" \
-                    -f version_tag="$VERSION_TAG"
+                  export VERSION_TAG="${LEAD_VER:+Lead $LEAD_VER}"
+                  export SHORT_SHA="$(git rev-parse --short HEAD)"
+                  python3 -c '
+                  import json, os
+                  payload = {
+                      "ref": "main",
+                      "inputs": {
+                          "source_repo": os.environ["SOURCE_REPO"],
+                          "run_id": os.environ["SOURCE_RUN_ID"],
+                          "artifact_name": "lead-ipa",
+                          "app": "swiftgram",
+                          "short_sha": os.environ["SHORT_SHA"],
+                          "track": os.environ.get("INPUT_TRACK", ""),
+                          "branch": os.environ["SOURCE_BRANCH"],
+                          "track_title": os.environ.get("INPUT_TRACK_TITLE", ""),
+                          "subtitle": os.environ.get("INPUT_SUBTITLE", ""),
+                          "notes": os.environ.get("INPUT_NOTES", ""),
+                          "version_tag": os.environ.get("VERSION_TAG", ""),
+                      },
+                  }
+                  print(json.dumps(payload))
+                  ' | gh api --method POST repos/Rus-IP/feather-repo/actions/workflows/publish.yml/dispatches --input -
